@@ -43,7 +43,7 @@ func (c *Client) Shape(ctx context.Context, database, table string) (TableShape,
 	if len(defs) == 0 {
 		return TableShape{}, nil
 	}
-	_, key, err := c.tableInfo(ctx, database, table)
+	key, err := c.sortingKey(ctx, database, table)
 	if err != nil {
 		return TableShape{}, err
 	}

@@ -315,6 +315,12 @@ type fakeSink struct {
 	// beforeInsert, when set, runs at the start of Insert, before the lock, so a test can see how many
 	// inserts a flush has in flight at once.
 	beforeInsert func(table string)
+	// surveys records every Survey, as "database:" and the number of names; surveyErr fails it.
+	surveys   []string
+	surveyErr error
+	// known records, for every Ensure and SwapMarks, "ensure " or "marks " and the table, with " known"
+	// when it came with a survey to answer from. The fake answers from its own state either way.
+	known []string
 }
 
 // swapFailure is how a swap fails: after the exchange was sent or before.
@@ -339,6 +345,7 @@ func newFakeSink(j *journal, f *faults) *fakeSink {
 func (s *fakeSink) Ensure(_ context.Context, t *chsink.Table, ddl chsink.DDL) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.known = append(s.known, "ensure "+t.Database+"."+t.Name+knownSuffix(ddl.Known))
 	call := len(s.ensures) + 1
 	s.ensures = append(s.ensures, t.Source.Signature())
 	s.journal.add("ensure %s", t.Source.FullName())
@@ -498,6 +505,7 @@ func (s *fakeSink) SwapShadow(_ context.Context, req chsink.SwapRequest) (string
 func (s *fakeSink) SwapMarks(_ context.Context, req chsink.SwapRequest) (chsink.SwapMarks, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.known = append(s.known, "marks "+req.Database+"."+req.Table+knownSuffix(req.Known))
 	shadow := req.Database + "." + req.Shadow
 	exists := s.shapes[shadow].Exists || s.marked[shadow] || s.foreign[shadow]
 	other := req.ShadowUUID != "" && s.uuids[shadow] != "" && s.uuids[shadow] != req.ShadowUUID
@@ -507,6 +515,24 @@ func (s *fakeSink) SwapMarks(_ context.Context, req chsink.SwapRequest) (chsink.
 		ShadowExists: exists,
 		Swapped:      req.ShadowUUID != "" && s.uuids[req.Database+"."+req.Table] == req.ShadowUUID,
 	}, nil
+}
+
+// Survey records the call; the survey it gives covers nothing, so a real client would read every table.
+func (s *fakeSink) Survey(_ context.Context, database string, names []string) (*chsink.Survey, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.surveys = append(s.surveys, fmt.Sprintf("%s:%d", database, len(names)))
+	if s.surveyErr != nil {
+		return nil, s.surveyErr
+	}
+	return new(chsink.Survey), nil
+}
+
+func knownSuffix(sv *chsink.Survey) string {
+	if sv != nil {
+		return " known"
+	}
+	return ""
 }
 
 // DropShadow drops the shadow table if it is binwave's (marked, or made and not foreign), recorded

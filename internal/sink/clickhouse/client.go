@@ -119,6 +119,8 @@ type DDL struct {
 	DryRun bool
 	// Existing: the table is not created; one that is not there is a *TableError.
 	Existing bool
+	// Known is a survey Ensure takes the table from, when it covers it; nil reads it.
+	Known *Survey
 }
 
 // SchemaMismatchError reports an existing ClickHouse table that does not match the source table.
@@ -141,14 +143,17 @@ var ErrUUIDTaken = errors.New("the UUID is held by ClickHouse already")
 // recreates anything on its own. With ddl.dry_run nothing is created: what would be executed
 // is logged, and the missing table is reported, so that the DBA can create it by hand.
 func (c *Client) Ensure(ctx context.Context, t *Table, ddl DDL) error {
-	actual, err := c.columns(ctx, t.Database, t.Name)
-	if err != nil {
-		return err
+	f, known := ddl.Known.facts(t.Database, t.Name)
+	if !known {
+		var err error
+		if f, err = c.readTable(ctx, t.Database, t.Name); err != nil {
+			return err
+		}
 	}
-	if len(actual) == 0 && ddl.Existing {
+	if len(f.columns) == 0 && ddl.Existing {
 		return &TableError{Table: t.Source.FullName(), Recoverable: true, Err: fmt.Errorf("the table %s is gone", t.FullName())}
 	}
-	if len(actual) == 0 {
+	if len(f.columns) == 0 {
 		createDB, createTable := "CREATE DATABASE IF NOT EXISTS "+quote(t.Database), t.CreateStatement()
 		if ddl.DryRun {
 			for _, s := range []string{createDB, createTable} {
@@ -174,26 +179,24 @@ func (c *Client) Ensure(ctx context.Context, t *Table, ddl DDL) error {
 		if err != nil {
 			return fmt.Errorf("create table %s: %w", t.FullName(), err)
 		}
-	} else if err := c.notAnotherJobs(ctx, t); err != nil {
-		return err
-	}
-	if _, job := parseMarker(t.Comment); job {
-		// A table binwave keeps for a job is written to only while it is the one binwave made: its marker,
-		// and its UUID when the job knows it.
-		got, err := clientOps{c}.read(ctx, t.Database, t.Name)
-		if err != nil {
+		// What is under the name now is read: CREATE TABLE IF NOT EXISTS leaves a table made meanwhile.
+		if f, err = c.readTable(ctx, t.Database, t.Name); err != nil {
 			return err
 		}
-		if !isCopy(got[t.Name], t.Comment, t.UUID) {
-			return &ConflictError{Err: fmt.Errorf("ClickHouse has the table %s, which is not the one binwave made for the resync of %s "+
-				"(the marker %q, the UUID %s); nothing is written to it, rename or drop it in ClickHouse and resume", t.FullName(), t.Source.FullName(), t.Comment, uuidOrAny(t.UUID))}
-		}
+	} else if err := notAnotherJobs(t, f.comment); err != nil {
+		return err
 	}
-	if err := c.verify(ctx, t); err != nil {
+	if _, job := parseMarker(t.Comment); job && !isCopy(f.swapTable, t.Comment, t.UUID) {
+		// A table binwave keeps for a job is written to only while it is the one binwave made: its marker,
+		// and its UUID when the job knows it.
+		return &ConflictError{Err: fmt.Errorf("ClickHouse has the table %s, which is not the one binwave made for the resync of %s "+
+			"(the marker %q, the UUID %s); nothing is written to it, rename or drop it in ClickHouse and resume", t.FullName(), t.Source.FullName(), t.Comment, uuidOrAny(t.UUID))}
+	}
+	if err := verify(t, f); err != nil {
 		return err
 	}
 	if !ddl.DryRun {
-		return c.recordTypes(ctx, t)
+		return c.recordTypes(ctx, t, f.columns)
 	}
 	return nil
 }
@@ -202,11 +205,7 @@ func (c *Client) Ensure(ctx context.Context, t *Table, ddl DDL) error {
 // comment yet: a table binwave made before it wrote them, or made by hand. A comment somebody wrote
 // is left as it is. It changes metadata only, and it is what lets a later change of the type know
 // what the column was.
-func (c *Client) recordTypes(ctx context.Context, t *Table) error {
-	defs, err := c.columnDefs(ctx, t.Database, t.Name)
-	if err != nil {
-		return err
-	}
+func (c *Client) recordTypes(ctx context.Context, t *Table, defs []columnDef) error {
 	have := map[string]string{}
 	for _, d := range defs {
 		have[d.name] = d.comment
@@ -239,11 +238,7 @@ func (c *Client) recordTypes(ctx context.Context, t *Table) error {
 // The marker of a job for the table itself was carried to it by the swap that ended the job, which a
 // crash interrupted before it removed the marker: the table is the one it replaced, and the replayed
 // job finishes the swap.
-func (c *Client) notAnotherJobs(ctx context.Context, t *Table) error {
-	comment, err := c.tableComment(ctx, t.Database, t.Name)
-	if err != nil {
-		return err
-	}
+func notAnotherJobs(t *Table, comment string) error {
 	if of, marked := markedFor(comment, t.Name); marked && of != t.Name && !isMarker(comment, t.Comment) {
 		return &TableError{Table: t.Source.FullName(), Err: fmt.Errorf(
 			"clickhouse table %s has the comment %q: it is a table binwave keeps for another job, and %s is not written to it; "+
@@ -254,13 +249,13 @@ func (c *Client) notAnotherJobs(ctx context.Context, t *Table) error {
 }
 
 // verify compares the existing table with the expected structure.
-func (c *Client) verify(ctx context.Context, t *Table) error {
-	actual, err := c.columns(ctx, t.Database, t.Name)
-	if err != nil {
-		return err
-	}
-	if len(actual) == 0 {
+func verify(t *Table, f tableFacts) error {
+	if len(f.columns) == 0 {
 		return fmt.Errorf("clickhouse table %s does not exist after CREATE TABLE", t.FullName())
+	}
+	actual := make(map[string]string, len(f.columns))
+	for _, d := range f.columns {
+		actual[d.name] = d.typ
 	}
 
 	var problems []string
@@ -274,15 +269,11 @@ func (c *Client) verify(ctx context.Context, t *Table) error {
 		}
 	}
 
-	engine, sortingKey, err := c.tableInfo(ctx, t.Database, t.Name)
-	if err != nil {
-		return err
+	if !isBinwaveEngine(f.engineFull) {
+		problems = append(problems, fmt.Sprintf("engine is %s, expected %s", engineCall(f.engineFull), binwaveEngine))
 	}
-	if !isBinwaveEngine(engine) {
-		problems = append(problems, fmt.Sprintf("engine is %s, expected %s", engineCall(engine), binwaveEngine))
-	}
-	if want := strings.Join(t.OrderBy, ","); normalizeKey(sortingKey) != want {
-		problems = append(problems, fmt.Sprintf("sort key is (%s), expected (%s)", sortingKey, want))
+	if want := strings.Join(t.OrderBy, ","); normalizeKey(f.sortingKey) != want {
+		problems = append(problems, fmt.Sprintf("sort key is (%s), expected (%s)", f.sortingKey, want))
 	}
 
 	if len(problems) > 0 {
@@ -361,13 +352,14 @@ func isBinwaveEngine(engineFull string) bool {
 	return plain == strings.ReplaceAll(binwaveEngine, " ", "")
 }
 
-// tableInfo returns engine_full and the sorting key of a table.
-func (c *Client) tableInfo(ctx context.Context, database, table string) (engine, sortingKey string, err error) {
-	row := c.conn.QueryRow(ctx, "SELECT engine_full, sorting_key FROM system.tables WHERE database = ? AND name = ?", database, table)
-	if err := row.Scan(&engine, &sortingKey); err != nil {
-		return "", "", fmt.Errorf("read table info of %s.%s: %w", database, table, err)
+// sortingKey returns the sorting key of a table.
+func (c *Client) sortingKey(ctx context.Context, database, table string) (string, error) {
+	var key string
+	row := c.conn.QueryRow(ctx, "SELECT sorting_key FROM system.tables WHERE database = ? AND name = ?", database, table)
+	if err := row.Scan(&key); err != nil {
+		return "", fmt.Errorf("read table info of %s.%s: %w", database, table, err)
 	}
-	return engine, sortingKey, nil
+	return key, nil
 }
 
 // Insert writes rows in one batch. The service columns are appended to every row: _version and

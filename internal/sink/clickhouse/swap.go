@@ -18,6 +18,8 @@ type SwapRequest struct {
 	// ShadowUUID is the UUID the resync made its shadow table with (empty in a resync saved before it was
 	// kept): only a table of that UUID is the shadow table.
 	ShadowUUID string
+	// Known is a survey SwapMarks answers from, when it covers both tables; nil reads them.
+	Known *Survey
 }
 
 // tableComment reads the comment of a table, empty for a table that is not there.
@@ -74,6 +76,9 @@ type SwapMarks struct {
 // SwapMarks reads which of the table and its shadow table carries the marker of the resync. Like the
 // swap, it waits while an exchange of the table runs: what it reads is then not undone by one.
 func (c *Client) SwapMarks(ctx context.Context, req SwapRequest) (SwapMarks, error) {
+	if marks, ok := req.Known.marks(req); ok {
+		return marks, nil
+	}
 	ops := clientOps{c}
 	if err := waitExchanges(ctx, ops, req.Database, req.Table); err != nil {
 		return SwapMarks{}, err
@@ -82,12 +87,16 @@ func (c *Client) SwapMarks(ctx context.Context, req SwapRequest) (SwapMarks, err
 	if err != nil {
 		return SwapMarks{}, err
 	}
+	return marksOf(req, got[req.Table], got[req.Shadow]), nil
+}
+
+// marksOf is SwapMarks of what was read of the table and the shadow table.
+func marksOf(req SwapRequest, t, s swapTable) SwapMarks {
 	marker := ResyncMarker(req.Table)
-	t, s := got[req.Table], got[req.Shadow]
 	return SwapMarks{
 		Table: t.exists && isMarker(t.comment, marker), Shadow: isCopy(s, marker, req.ShadowUUID), ShadowExists: s.exists,
 		Swapped: req.ShadowUUID != "" && t.exists && t.uuid == req.ShadowUUID,
-	}, nil
+	}
 }
 
 // DropShadow drops the shadow table of a resync if it is binwave's, by its identity, and what drops a

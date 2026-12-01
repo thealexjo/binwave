@@ -54,7 +54,7 @@ func (c *Client) Change(ctx context.Context, req ChangeRequest) error {
 	if len(actual) == 0 {
 		return nil
 	}
-	_, sortingKey, err := c.tableInfo(ctx, req.Database, req.Table)
+	sortingKey, err := c.sortingKey(ctx, req.Database, req.Table)
 	if err != nil {
 		return err
 	}

@@ -239,6 +239,101 @@ func TestTablesThatCannotBeReadInChunksAreRefusedWithTheReason(t *testing.T) {
 	}
 }
 
+// TestTableDefinitionsDescribeEveryTableAsTableDefinitionDoes: the definitions of many tables read at once
+// are those TableDefinition reads table by table, and a table it refuses is refused with the same reason.
+func TestTableDefinitionsDescribeEveryTableAsTableDefinitionDoes(t *testing.T) {
+	t.Parallel()
+	my := testenv.StartMySQL(t)
+	ctx := context.Background()
+	mustExec(t, my,
+		"CREATE TABLE binwave.plain (id INT PRIMARY KEY, name VARCHAR(20), at DATETIME(3))",
+		"CREATE TABLE binwave.pair (b BIGINT NOT NULL, a VARCHAR(10) NOT NULL, v DECIMAL(10,2), PRIMARY KEY (a, b))",
+		`CREATE TABLE binwave.parts (id INT NOT NULL, at DATE NOT NULL, PRIMARY KEY (id, at))
+			PARTITION BY RANGE COLUMNS (at) (PARTITION p1 VALUES LESS THAN ('2025-01-01'), PARTITION p2 VALUES LESS THAN (MAXVALUE))`,
+		"CREATE TABLE binwave.no_key (a INT)",
+		"CREATE TABLE binwave.float_key (f DOUBLE NOT NULL, PRIMARY KEY (f))",
+		"CREATE TABLE binwave.prefix_key (s VARCHAR(100) NOT NULL, PRIMARY KEY (s(10)))")
+	src := openSource(t, my, mysqlsrc.Options{})
+
+	tables := []string{"plain", "pair", "parts", "no_key", "float_key", "prefix_key", "missing"}
+	defs, problems, err := src.TableDefinitions(ctx, "binwave", tables)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, table := range tables {
+		one, err := src.TableDefinition(ctx, "binwave", table)
+		switch {
+		case err != nil:
+			if problems[table] == nil || problems[table].Error() != err.Error() || defs[table] != nil {
+				t.Errorf("%s: at once %v, %v; want refused as one by one: %v", table, defs[table], problems[table], err)
+			}
+		case !reflect.DeepEqual(defs[table], one) || problems[table] != nil:
+			t.Errorf("%s: at once %+v, %v; want %+v as one by one", table, defs[table], problems[table], one)
+		}
+	}
+	if len(defs)+len(problems) != len(tables) {
+		t.Errorf("at once: %d definitions and %d problems, want one of them for each of the %d tables", len(defs), len(problems), len(tables))
+	}
+}
+
+// TestATableIsDescribedByTheNameTheServerKnowsItBy: a server that stores table names in lower case
+// (lower_case_table_names=1) finds a table by its name in any case, and so does its description, alone or
+// with other tables; a server that tells names apart by case describes each table of the same name in
+// another case as itself.
+func TestATableIsDescribedByTheNameTheServerKnowsItBy(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	t.Run("case-insensitive", func(t *testing.T) {
+		t.Parallel()
+		my := testenv.StartMySQL(t, testenv.WithMySQLArgs("--lower-case-table-names=1"))
+		mustExec(t, my, "CREATE TABLE binwave.orders (id INT PRIMARY KEY, v VARCHAR(10))")
+		src := openSource(t, my, mysqlsrc.Options{})
+		tbl, err := src.TableDefinition(ctx, "binwave", "Orders")
+		if err != nil || len(tbl.Columns) != 2 {
+			t.Fatalf("TableDefinition(Orders) = %+v, %v; want the table orders", tbl, err)
+		}
+		defs, problems, err := src.TableDefinitions(ctx, "binwave", []string{"Orders", "orders"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"Orders", "orders"} {
+			if def := defs[name]; def == nil || len(def.Columns) != 2 || problems[name] != nil {
+				t.Errorf("%s: at once %+v, %v; want the table orders", name, def, problems[name])
+			}
+		}
+	})
+
+	t.Run("case-sensitive", func(t *testing.T) {
+		t.Parallel()
+		my := testenv.StartMySQL(t)
+		var lower int
+		if err := my.DB.QueryRow("SELECT @@lower_case_table_names").Scan(&lower); err != nil || lower != 0 {
+			t.Skipf("the server does not tell table names apart by case (lower_case_table_names=%d, %v)", lower, err)
+		}
+		mustExec(t, my,
+			"CREATE TABLE binwave.Items (id INT PRIMARY KEY)",
+			"CREATE TABLE binwave.items (id INT PRIMARY KEY, a INT, b INT)")
+		src := openSource(t, my, mysqlsrc.Options{})
+		defs, problems, err := src.TableDefinitions(ctx, "binwave", []string{"Items", "items", "ITEMS"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if def := defs["Items"]; def == nil || len(def.Columns) != 1 {
+			t.Errorf("Items: %+v, %v; want its one column", def, problems["Items"])
+		}
+		if def := defs["items"]; def == nil || len(def.Columns) != 3 {
+			t.Errorf("items: %+v, %v; want its three columns", def, problems["items"])
+		}
+		if defs["ITEMS"] != nil || problems["ITEMS"] == nil {
+			t.Errorf("ITEMS: %+v, %v; want no such table", defs["ITEMS"], problems["ITEMS"])
+		}
+		if _, err := src.TableDefinition(ctx, "binwave", "ITEMS"); err == nil {
+			t.Error("TableDefinition(ITEMS) = nil error, want no such table")
+		}
+	})
+}
+
 func TestVirtualColumnsAreReadLikeTheBinlogCarriesThem(t *testing.T) {
 	t.Parallel()
 	my := testenv.StartMySQL(t)

@@ -79,6 +79,9 @@ type Sink interface {
 	SwapMarks(ctx context.Context, req chsink.SwapRequest) (chsink.SwapMarks, error)
 	// DropShadow drops the shadow table of a resync if it is binwave's, by its identity.
 	DropShadow(ctx context.Context, req chsink.SwapRequest) (dropped bool, err error)
+	// Survey reads at once what ClickHouse holds of the tables of the names, for SwapMarks and Ensure to
+	// answer from (SwapRequest.Known, DDL.Known).
+	Survey(ctx context.Context, database string, names []string) (*chsink.Survey, error)
 	// TruncateTable empties a table that the source truncated, if it exists.
 	TruncateTable(ctx context.Context, req chsink.TruncateRequest) error
 	Insert(ctx context.Context, t *chsink.Table, rows []chsink.Row) error

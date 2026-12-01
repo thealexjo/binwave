@@ -58,6 +58,9 @@ type Snapshotter interface {
 	snapshot.Source
 	// TableDefinition describes a table as the binlog would, for reading it.
 	TableDefinition(ctx context.Context, database, table string) (*schema.Table, error)
+	// TableDefinitions is TableDefinition of the tables of a database at once: what a table is refused
+	// for is in problems, by its name.
+	TableDefinitions(ctx context.Context, database string, tables []string) (defs map[string]*schema.Table, problems map[string]error, err error)
 	// Catalog lists the tables the initial load reads, at the moment replication starts for the
 	// first time.
 	Catalog(ctx context.Context, database, table string) (*schema.Catalog, error)
@@ -395,13 +398,26 @@ func (p *Pipeline) resumeResyncs(ctx context.Context, pos checkpoint.Position) e
 	}
 	defer func() { p.resumeLeft = nil }()
 	var initialLoad, resync int
+	var k *known
 	for i, st := range entries {
+		if i%knownBatch == 0 {
+			// What ClickHouse holds of the tables of the next batch, and their definitions, read at once.
+			batch := make([]knownTable, 0, knownBatch)
+			for _, next := range entries[i:min(i+knownBatch, len(entries))] {
+				batch = append(batch, p.resyncTable(next))
+			}
+			if k, err = p.readKnown(ctx, batch); err != nil {
+				return err
+			}
+		}
 		if st.InitialLoad {
 			initialLoad++
 		} else {
 			resync++
 		}
-		if err := p.resumeResync(ctx, st); err != nil {
+		err := p.resumeResync(ctx, st, k)
+		k.handled(p.resyncTable(st))
+		if err != nil {
 			return err
 		}
 		delete(p.resumeLeft, st.Table)
@@ -431,20 +447,20 @@ func (p *Pipeline) resumeResyncs(ctx context.Context, pos checkpoint.Position) e
 // resumed exactly the same way as one from `tables resync`; the only difference is that it is not
 // launched here if it would exceed replication.snapshot.parallelism — fillLoadSlots decides that,
 // once every entry has been registered.
-func (p *Pipeline) resumeResync(ctx context.Context, st checkpoint.Resync) error {
-	db, name, _ := cutQualified(st.Table)
-	tdb, _ := chsink.TargetName(p.cfg, db, name)
+//
+// k is what the batch of the resync read at once of its tables; what it does not cover is read here.
+func (p *Pipeline) resumeResync(ctx context.Context, st checkpoint.Resync, k *known) error {
+	tdb := p.resyncTable(st).tdb
+	sv := k.survey(p.resyncTable(st))
 	job := &resyncJob{state: st}
 	job.status = p.statusOf(job, snapshot.Progress{Fraction: -1})
 	if st.Pending {
 		return p.beginPending(ctx, st)
 	}
 
-	shape, err := p.shape(ctx, tdb, st.Shadow)
-	if err != nil {
-		return err
-	}
-	marks, err := p.swapMarks(ctx, job)
+	req := p.swapRequest(job)
+	req.Known = sv
+	marks, err := p.marksOf(ctx, req)
 	if err != nil {
 		return err
 	}
@@ -473,7 +489,7 @@ func (p *Pipeline) resumeResync(ctx context.Context, st checkpoint.Resync) error
 		p.syncResyncs()
 		return nil
 	}
-	if !exchanged && !shape.Exists && (st.Done || readSome(st)) {
+	if !exchanged && !marks.ShadowExists && (st.Done || readSome(st)) {
 		// The rows read so far were in the shadow table, and it is gone: they would be missing. Read in full,
 		// the swap was not made: the table is not the shadow table and carries no marker (a resync saved
 		// without the UUID cannot tell a swap finished and its end not saved, and taking it for finished
@@ -512,7 +528,7 @@ func (p *Pipeline) resumeResync(ctx context.Context, st checkpoint.Resync) error
 	if p.d.Snapshot == nil {
 		return fmt.Errorf("the saved state has a resync of %s, but this service has no source to read a snapshot from", st.Table)
 	}
-	def, err := p.tableDefinition(ctx, db, name)
+	def, err := p.describe(ctx, k, st.Table)
 	if err != nil {
 		if ctx.Err() != nil {
 			return fmt.Errorf("continue the resync of %s: %w", st.Table, ctx.Err())
@@ -529,7 +545,7 @@ func (p *Pipeline) resumeResync(ctx context.Context, st checkpoint.Resync) error
 	if err != nil {
 		return err
 	}
-	err = p.ensureShadow(ctx, job, target)
+	err = p.ensureShadow(ctx, job, target, sv)
 	var mismatch *chsink.SchemaMismatchError
 	if errors.As(err, &mismatch) {
 		// The table was changed while the service was down: what was read is in the old structure. The
@@ -546,7 +562,7 @@ func (p *Pipeline) resumeResync(ctx context.Context, st checkpoint.Resync) error
 			return err
 		}
 		target.UUID = job.state.ShadowUUID
-		err = p.ensureShadow(ctx, job, target)
+		err = p.ensureShadow(ctx, job, target, nil) // dropped since it was read
 	}
 	if err != nil {
 		return fmt.Errorf("resync %s: %w", st.Table, err)
@@ -571,14 +587,14 @@ func (p *Pipeline) resumeResync(ctx context.Context, st checkpoint.Resync) error
 // ensureShadow makes, or takes, the shadow table of a resync a restart continues. A UUID ClickHouse holds
 // already is not given to it (the shadow table made with it was dropped before anything read into it was
 // saved, and ClickHouse keeps the UUID of a dropped table for a while): it gets a new one, saved before
-// the table is made.
-func (p *Pipeline) ensureShadow(ctx context.Context, job *resyncJob, target *chsink.Table) error {
-	ensure := func() error {
+// the table is made. sv is a survey that covers the shadow table as it is, or nil.
+func (p *Pipeline) ensureShadow(ctx context.Context, job *resyncJob, target *chsink.Table, sv *chsink.Survey) error {
+	ensure := func(sv *chsink.Survey) error {
 		return p.withRetry(ctx, "prepare the shadow table "+target.Name, func(actx context.Context) error {
-			return p.d.Sink.Ensure(actx, target, chsink.DDL{Mode: p.cfg.DDL.Mode})
+			return p.d.Sink.Ensure(actx, target, chsink.DDL{Mode: p.cfg.DDL.Mode, Known: sv})
 		})
 	}
-	err := ensure()
+	err := ensure(sv)
 	if !errors.Is(err, chsink.ErrUUIDTaken) {
 		return err
 	}
@@ -588,7 +604,7 @@ func (p *Pipeline) ensureShadow(ctx context.Context, job *resyncJob, target *chs
 		return err
 	}
 	target.UUID = job.state.ShadowUUID
-	return ensure()
+	return ensure(nil)
 }
 
 // saveResumed saves the position with a resync that a restart makes read the table again, before its
@@ -632,14 +648,26 @@ func (p *Pipeline) tablesToLoad(ctx context.Context, since string) ([]checkpoint
 	}
 	now := p.d.Now()
 	var entries []checkpoint.Resync
+	var k *known
 	for i, t := range cat.Tables {
-		// A read per table, for every table of the source: minutes on a large one, and /healthz calls a
-		// pipeline that has not reported progress for half a minute stuck (internal/observability).
+		if i%knownBatch == 0 {
+			// What ClickHouse holds of the tables of the next batch, and their definitions, read at once.
+			batch := make([]knownTable, 0, knownBatch)
+			for _, next := range cat.Tables[i:min(i+knownBatch, len(cat.Tables))] {
+				tdb, ttable := chsink.TargetName(p.cfg, next.Database, next.Name)
+				batch = append(batch, knownTable{source: next.FullName(), tdb: tdb, table: ttable, other: chsink.ShadowName(p.cfg, next.Database, next.Name)})
+			}
+			if k, err = p.readKnown(ctx, batch); err != nil {
+				return nil, fmt.Errorf("list the tables of the initial load: %w", err)
+			}
+		}
+		// /healthz calls a pipeline that has not reported progress for half a minute stuck
+		// (internal/observability), and a source of thousands of tables takes longer than that.
 		p.progress()
 		if done := i + 1; done%resyncResumeReportEvery == 0 {
 			p.log.Info("deciding what the initial load covers", "done", done, "total", len(cat.Tables))
 		}
-		if _, err := p.tableDefinition(ctx, t.Database, t.Name); err != nil {
+		if _, err := p.describe(ctx, k, t.FullName()); err != nil {
 			if ctx.Err() != nil {
 				// The read was cut short by the context, not refused because of this table's key: a
 				// shutdown or a cancelled retry. Attributing it to the table here would quarantine it,
@@ -655,7 +683,11 @@ func (p *Pipeline) tablesToLoad(ctx context.Context, since string) ([]checkpoint
 		}
 		shadow := chsink.ShadowName(p.cfg, t.Database, t.Name)
 		tdb, ttable := chsink.TargetName(p.cfg, t.Database, t.Name)
-		marks, err := p.marksOf(ctx, chsink.SwapRequest{Source: t.FullName(), Database: tdb, Table: ttable, Shadow: shadow})
+		// Nothing is changed in ClickHouse here: what the batch read of it holds for every table of it.
+		marks, err := p.marksOf(ctx, chsink.SwapRequest{
+			Source: t.FullName(), Database: tdb, Table: ttable, Shadow: shadow,
+			Known: k.surveys[tdb],
+		})
 		if err != nil {
 			return nil, fmt.Errorf("list the tables of the initial load: %w", err)
 		}

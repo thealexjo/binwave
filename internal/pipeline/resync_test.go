@@ -3,6 +3,7 @@ package pipeline
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"slices"
 	"strings"
@@ -35,6 +36,10 @@ type fakeSnapshot struct {
 	defErr   error
 	failDefs int
 	defs     int
+	// described records every TableDefinitions, as "database:" and the number of tables. It fails with
+	// defErr whenever TableDefinition would, without counting among failDefs: the tables are then
+	// described one by one.
+	described []string
 	// readErr, if set, is what ReadChunk fails with: every time, or only the first failReads times
 	// when that is above 0.
 	readErr   error
@@ -86,6 +91,27 @@ func (f *fakeSnapshot) TableDefinition(_ context.Context, database, table string
 	t := itemsTable()
 	t.Database, t.Name = database, table
 	return t, nil
+}
+
+func (f *fakeSnapshot) TableDefinitions(_ context.Context, database string, tables []string) (map[string]*schema.Table, map[string]error, error) {
+	f.mu.Lock()
+	f.described = append(f.described, fmt.Sprintf("%s:%d", database, len(tables)))
+	failing := f.defErr != nil && (f.failDefs == 0 || f.defs < f.failDefs)
+	f.mu.Unlock()
+	if failing {
+		return nil, nil, f.defErr
+	}
+	defs := make(map[string]*schema.Table, len(tables))
+	for _, table := range tables {
+		if f.def != nil {
+			defs[table] = f.def()
+			continue
+		}
+		t := itemsTable()
+		t.Database, t.Name = database, table
+		defs[table] = t
+	}
+	return defs, map[string]error{}, nil
 }
 
 func (f *fakeSnapshot) Catalog(context.Context, string, string) (*schema.Catalog, error) {

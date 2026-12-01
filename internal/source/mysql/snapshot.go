@@ -27,82 +27,199 @@ import (
 // A table without a primary key, or with a key on a prefix of a column, cannot be read in chunks by
 // key, and is an error.
 func (s *Source) TableDefinition(ctx context.Context, database, table string) (*schema.Table, error) {
-	if s.db == nil {
-		return nil, errors.New("source is not open")
+	defs, problems, err := s.TableDefinitions(ctx, database, []string{table})
+	if err != nil {
+		return nil, err
 	}
-	tbl := &schema.Table{Database: database, Name: table}
-	err := s.query(ctx, s.readDB(), `SELECT COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, CHARACTER_MAXIMUM_LENGTH,
+	if p := problems[table]; p != nil {
+		return nil, p
+	}
+	return defs[table], nil
+}
+
+// TableDefinitions is TableDefinition of the tables of a database, in three queries whatever their number.
+// What TableDefinition would refuse a table for is in problems, by its name; err is a read that failed.
+func (s *Source) TableDefinitions(ctx context.Context, database string, tables []string) (defs map[string]*schema.Table, problems map[string]error, err error) {
+	if s.db == nil {
+		return nil, nil, errors.New("source is not open")
+	}
+	defs, problems = make(map[string]*schema.Table, len(tables)), map[string]error{}
+	if len(tables) == 0 {
+		return defs, problems, nil
+	}
+	names := make([]string, 0, len(tables))
+	args := []any{database}
+	for _, t := range tables {
+		names = append(names, "?")
+		args = append(args, t)
+	}
+	in := "TABLE_SCHEMA = ? AND TABLE_NAME IN (" + strings.Join(names, ", ") + ")"
+
+	err = s.query(ctx, s.readDB(), `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, CHARACTER_MAXIMUM_LENGTH,
 			NUMERIC_PRECISION, NUMERIC_SCALE, DATETIME_PRECISION, EXTRA
-		FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? ORDER BY ORDINAL_POSITION`,
-		[]any{database, table}, func(rows *sql.Rows) error {
+		FROM information_schema.COLUMNS WHERE `+in+` ORDER BY TABLE_NAME, ORDINAL_POSITION`,
+		args, func(rows *sql.Rows) error {
 			var (
-				name, dataType, columnType, nullable, extra string
-				charset                                     sql.NullString
-				charLen, precision, scale, fsp              sql.NullInt64
+				table, name, dataType, columnType, nullable, extra string
+				charset                                            sql.NullString
+				charLen, precision, scale, fsp                     sql.NullInt64
 			)
-			if err := rows.Scan(&name, &dataType, &columnType, &nullable, &charset, &charLen, &precision, &scale, &fsp, &extra); err != nil {
+			if err := rows.Scan(&table, &name, &dataType, &columnType, &nullable, &charset, &charLen, &precision, &scale, &fsp, &extra); err != nil {
 				return fmt.Errorf("scan: %w", err)
+			}
+			if _, refused := problems[table]; refused {
+				return nil // the rest of a table refused for a column before
 			}
 			col, err := columnOf(name, dataType, columnType, nullable == "YES", charset.String, int(charLen.Int64), int(precision.Int64), int(scale.Int64), int(fsp.Int64))
 			if err != nil {
-				return fmt.Errorf("column %q: %w", name, err)
+				problems[table] = fmt.Errorf("read the definition: %w", fmt.Errorf("column %q: %w", name, err))
+				delete(defs, table)
+				return nil //nolint:nilerr // a problem of this table, not of the read: the other tables are described
+			}
+			tbl := defs[table]
+			if tbl == nil {
+				tbl = &schema.Table{Database: database, Name: table}
+				defs[table] = tbl
 			}
 			tbl.Columns = append(tbl.Columns, col)
 			return nil
 		})
 	if err != nil {
-		return nil, fmt.Errorf("read the definition: %w", err)
-	}
-	if len(tbl.Columns) == 0 {
-		return nil, errors.New("does not exist or is not visible to the user")
+		return nil, nil, fmt.Errorf("read the definition: %w", err)
 	}
 
-	err = s.query(ctx, s.readDB(), `SELECT COLUMN_NAME, SUB_PART FROM information_schema.STATISTICS
-		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ? AND INDEX_NAME = 'PRIMARY' ORDER BY SEQ_IN_INDEX`,
-		[]any{database, table}, func(rows *sql.Rows) error {
-			var name string
+	err = s.query(ctx, s.readDB(), `SELECT TABLE_NAME, COLUMN_NAME, SUB_PART FROM information_schema.STATISTICS
+		WHERE `+in+` AND INDEX_NAME = 'PRIMARY' ORDER BY TABLE_NAME, SEQ_IN_INDEX`,
+		args, func(rows *sql.Rows) error {
+			var table, name string
 			var sub sql.NullInt64
-			if err := rows.Scan(&name, &sub); err != nil {
+			if err := rows.Scan(&table, &name, &sub); err != nil {
 				return fmt.Errorf("scan: %w", err)
 			}
+			tbl := defs[table]
+			if tbl == nil {
+				return nil
+			}
+			fail := func(err error) {
+				problems[table] = err
+				delete(defs, table)
+			}
 			if sub.Valid {
-				return fmt.Errorf("the primary key is on a prefix of column %q, which cannot be read in chunks by key", name)
+				fail(fmt.Errorf("the primary key is on a prefix of column %q, which cannot be read in chunks by key", name))
+				return nil
 			}
 			idx := tbl.ColumnIndex(name)
 			if idx < 0 {
-				return fmt.Errorf("the primary key names column %q, which is not one of its columns", name)
+				fail(fmt.Errorf("the primary key names column %q, which is not one of its columns", name))
+				return nil
 			}
 			tbl.PrimaryKey = append(tbl.PrimaryKey, idx)
 			return nil
 		})
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
+	for table, tbl := range defs {
+		if err := readableKey(tbl); err != nil {
+			problems[table] = err
+			delete(defs, table)
+		}
+	}
+	if err := s.readPartitions(ctx, database, defs, in, args); err != nil {
+		return nil, nil, err
+	}
+	return s.byRequest(ctx, tables, defs, problems)
+}
+
+// byRequest keys what was read of the tables, by the names the server stores them under, by the names
+// they were asked for: the server finds a table by a name in another case when it does not tell table
+// names apart by case (lower_case_table_names 1 or 2), and so does TableDefinition. A table is described
+// under the name it was asked for.
+func (s *Source) byRequest(ctx context.Context, tables []string, defs map[string]*schema.Table, problems map[string]error) (map[string]*schema.Table, map[string]error, error) {
+	foldCase := -1 // not read yet: only a name not stored as asked needs it
+	out, outProblems := make(map[string]*schema.Table, len(tables)), map[string]error{}
+	for _, t := range tables {
+		stored := t
+		if defs[t] == nil && problems[t] == nil {
+			if foldCase < 0 {
+				var lower int
+				err := s.query(ctx, s.readDB(), "SELECT @@lower_case_table_names", nil, func(rows *sql.Rows) error {
+					if err := rows.Scan(&lower); err != nil {
+						return fmt.Errorf("scan: %w", err)
+					}
+					return nil
+				})
+				if err != nil {
+					return nil, nil, fmt.Errorf("read the definition: %w", err)
+				}
+				foldCase = min(lower, 1)
+			}
+			if foldCase == 1 {
+				stored = storedName(t, defs, problems)
+			}
+		}
+		switch {
+		case problems[stored] != nil:
+			outProblems[t] = problems[stored]
+		case defs[stored] != nil:
+			def := *defs[stored]
+			def.Name = t
+			def.Columns, def.PrimaryKey, def.Partitions = slices.Clone(def.Columns), slices.Clone(def.PrimaryKey), slices.Clone(def.Partitions)
+			out[t] = &def
+		default:
+			outProblems[t] = errors.New("does not exist or is not visible to the user")
+		}
+	}
+	return out, outProblems, nil
+}
+
+// storedName is the name a table read is stored under that is the name t in another case, or t.
+func storedName(t string, defs map[string]*schema.Table, problems map[string]error) string {
+	for name := range defs {
+		if strings.EqualFold(name, t) {
+			return name
+		}
+	}
+	for name := range problems {
+		if strings.EqualFold(name, t) {
+			return name
+		}
+	}
+	return t
+}
+
+// readableKey refuses a table whose key a chunk cannot be read by.
+func readableKey(tbl *schema.Table) error {
 	if len(tbl.PrimaryKey) == 0 {
-		return nil, errors.New("no primary key, so it cannot be read in chunks")
+		return errors.New("no primary key, so it cannot be read in chunks")
 	}
 	for _, idx := range tbl.PrimaryKey {
 		switch k := tbl.Columns[idx].Kind; k {
 		case typemap.KindFloat, typemap.KindDouble, typemap.KindEnum, typemap.KindSet, typemap.KindBit, typemap.KindJSON, typemap.KindGeometry:
-			return nil, fmt.Errorf("the primary key has a column of type %s, which cannot be compared exactly to continue a read from where it stopped", k)
+			return fmt.Errorf("the primary key has a column of type %s, which cannot be compared exactly to continue a read from where it stopped", k)
 		}
 	}
-	if err := s.readPartitions(ctx, tbl); err != nil {
-		return nil, err
-	}
-	return tbl, nil
+	return nil
 }
 
-// readPartitions fills tbl.Partitions with the leaf partitions of the table, in the order it declares
+// readPartitions fills the Partitions of the tables with their leaf partitions, in the order each declares
 // them. A table that is not partitioned has one row with no partition name, and stays empty.
-func (s *Source) readPartitions(ctx context.Context, tbl *schema.Table) error {
-	err := s.query(ctx, s.readDB(), `SELECT PARTITION_NAME, SUBPARTITION_NAME FROM information_schema.PARTITIONS
-		WHERE TABLE_SCHEMA = ? AND TABLE_NAME = ?
-		ORDER BY PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION`,
-		[]any{tbl.Database, tbl.Name}, func(rows *sql.Rows) error {
+func (s *Source) readPartitions(ctx context.Context, database string, defs map[string]*schema.Table, in string, args []any) error {
+	if len(defs) == 0 {
+		return nil
+	}
+	err := s.query(ctx, s.readDB(), `SELECT TABLE_NAME, PARTITION_NAME, SUBPARTITION_NAME FROM information_schema.PARTITIONS
+		WHERE `+in+`
+		ORDER BY TABLE_NAME, PARTITION_ORDINAL_POSITION, SUBPARTITION_ORDINAL_POSITION`,
+		args, func(rows *sql.Rows) error {
+			var table string
 			var part, sub sql.NullString
-			if err := rows.Scan(&part, &sub); err != nil {
+			if err := rows.Scan(&table, &part, &sub); err != nil {
 				return fmt.Errorf("scan: %w", err)
+			}
+			tbl := defs[table]
+			if tbl == nil {
+				return nil
 			}
 			switch {
 			case sub.Valid && sub.String != "":
@@ -115,7 +232,12 @@ func (s *Source) readPartitions(ctx context.Context, tbl *schema.Table) error {
 			return nil
 		})
 	if err != nil {
-		return fmt.Errorf("read the partitions of %s.%s: %w", tbl.Database, tbl.Name, err)
+		if len(defs) == 1 {
+			for _, tbl := range defs {
+				return fmt.Errorf("read the partitions of %s.%s: %w", tbl.Database, tbl.Name, err)
+			}
+		}
+		return fmt.Errorf("read the partitions of the tables of %s: %w", database, err)
 	}
 	return nil
 }
