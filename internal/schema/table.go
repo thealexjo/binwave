@@ -1,11 +1,15 @@
 package schema
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 
 	"github.com/thealexjo/binwave/internal/typemap"
 )
+
+// ErrNoTable is a table the source does not have, or does not show to the user binwave reads it as.
+var ErrNoTable = errors.New("does not exist or is not visible to the user")
 
 // Table is the source-neutral description of one MySQL table as seen in the binlog.
 type Table struct {

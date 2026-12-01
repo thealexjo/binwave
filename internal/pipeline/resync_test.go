@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -1903,5 +1904,122 @@ func TestACancelledResyncRequestIsNotBegunLater(t *testing.T) {
 	}
 	if got := h.obs.(*fakeObserver).sequence("resync-rows"); len(got) > 0 {
 		t.Errorf("%v: a resync read the table after its request gave up", got)
+	}
+}
+
+// TestAResyncAskedForInAnotherCaseIsTheTableTheSourceNamed: a source that does not tell table names apart
+// by case (lower_case_table_names=1) finds shop.items when asked for shop.Items. The resync is of the
+// table it found, by the name the source has for it: tables.include names shop.items and nothing else,
+// its columns are chosen by the settings of shop.items, and the changes the stream delivers for
+// shop.items while it reads go into it.
+func TestAResyncAskedForInAnotherCaseIsTheTableTheSourceNamed(t *testing.T) {
+	items := itemsTable()
+	h := newHarness(t)
+	h.cfg.Tables.Include = []string{"shop.items"}
+	h.cfg.Tables.Overrides = map[string]config.TableOverride{"shop.items": {ExcludeColumns: []string{"name"}}}
+	// What the source describes when asked for shop.Items: the table under the name it has for it.
+	h.snapshot = &fakeSnapshot{rows: [][]any{{int64(1), "a"}, {int64(3), "c"}, {int64(4), "d"}}, executed: fence(2), def: itemsTable}
+	h.obs = &fakeObserver{}
+	var shadows []string
+	h.sink.beforeEnsure = func(tbl *chsink.Table, _ chsink.DDL) error {
+		if strings.HasSuffix(tbl.Name, "__resync") {
+			var cols []string
+			for _, c := range tbl.Columns {
+				cols = append(cols, c.Name)
+			}
+			shadows = append(shadows, tbl.Database+"."+tbl.Name+"("+strings.Join(cols, ",")+")")
+		}
+		return nil
+	}
+	p := h.pipeline(t)
+	h.source.script = []scriptedTx{
+		uuidTx(1, insertRows(items, 1, "a"), insertRows(items, 3, "c")),
+		uuidTx(2, insertRows(items, 4, "d")),
+		uuidTx(3, deleteRows(items, 4, "d")),
+		uuidTx(4, insertRows(items, 5, "e")),
+	}
+	asked := make(chan error, 1)
+	var refused error
+	h.source.beforeHandle = func(ev event.Event) {
+		if b, ok := ev.(event.Begin); !ok || b.GTID != testUUID+":2" {
+			return
+		}
+		go func() { asked <- p.StartResync(context.Background(), "shop.Items") }()
+		for !p.requested() {
+			select {
+			case refused = <-asked:
+				return
+			case <-time.After(time.Millisecond):
+			}
+		}
+	}
+	h.source.until = func() bool { return refused != nil || h.sink.swapped() > 0 }
+
+	if err := h.runPipeline(t, p); err != nil {
+		t.Fatalf("Run() = %v", err)
+	}
+	if refused != nil {
+		t.Fatalf("StartResync(shop.Items) = %v, want the resync of shop.items", refused)
+	}
+	if err := <-asked; err != nil {
+		t.Fatalf("StartResync(shop.Items) = %v", err)
+	}
+	if len(shadows) == 0 || shadows[0] != "shop.items__resync(id)" {
+		t.Errorf("shadow tables made = %v, want shop.items__resync without the column excluded for shop.items", shadows)
+	}
+	if got := h.obs.(*fakeObserver).sequence("resync-finished"); len(got) != 1 || got[0] != "resync-finished shop.items true" {
+		t.Errorf("finished = %v, want the resync of shop.items", got)
+	}
+	keys := slices.Sorted(maps.Keys(h.sink.liveRows("shop.items")))
+	if want := []string{"1|", "3|", "5|"}; !slices.Equal(keys, want) {
+		t.Errorf("rows of shop.items after the resync = %v, want %v: the delete of row 4 the stream delivered while it read is lost", keys, want)
+	}
+}
+
+// TestAResyncOfAnExcludedTableIsNotAskedForInAnotherCase: the name of the table the source found decides
+// whether it is replicated, not the case the operator typed it in.
+func TestAResyncOfAnExcludedTableIsNotAskedForInAnotherCase(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.Tables.Exclude = []string{"shop.items"}
+	h.snapshot = &fakeSnapshot{def: itemsTable}
+	p := h.pipeline(t)
+	p.running.Store(true)
+	// Queued, it would wait for a stream that does not run here.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.StartResync(ctx, "shop.Items"); err == nil || !strings.Contains(err.Error(), "shop.items is not a replicated table") {
+		t.Errorf("StartResync(shop.Items) of the excluded shop.items = %v, want it refused", err)
+	}
+	if p.requested() {
+		t.Error("the resync of an excluded table was queued")
+	}
+}
+
+// TestAResyncOfATableTheSourceDoesNotFindOutsideTheConfigurationSaysItIsNotReplicated: a table the source
+// does not have, by a name tables.include does not take, is refused as one that is not replicated, the
+// reason the operator can act on, not as one the source does not have. A read of the source that fails
+// is refused with its own error, whatever the name: the configuration is not what to look at then.
+func TestAResyncOfATableTheSourceDoesNotFindOutsideTheConfigurationSaysItIsNotReplicated(t *testing.T) {
+	missing := &fakeSnapshot{defErr: fmt.Errorf("read the definition: %w", schema.ErrNoTable)}
+	h := newHarness(t)
+	h.snapshot = missing
+	p := h.pipeline(t)
+	p.running.Store(true)
+	if err := p.StartResync(context.Background(), "other.items"); err == nil || !strings.Contains(err.Error(), "other.items is not a replicated table") {
+		t.Errorf("StartResync(other.items) of a table the source does not have = %v, want it refused as not replicated", err)
+	}
+	if err := p.StartResync(context.Background(), "shop.items"); !errors.Is(err, schema.ErrNoTable) {
+		t.Errorf("StartResync(shop.items) of a table the source does not have = %v, want the reason of the source", err)
+	}
+
+	for _, failed := range []error{context.DeadlineExceeded, context.Canceled, errors.New("connection refused")} {
+		h := newHarness(t)
+		h.snapshot = &fakeSnapshot{defErr: fmt.Errorf("read the definition: %w", failed)}
+		p := h.pipeline(t)
+		p.running.Store(true)
+		err := p.StartResync(context.Background(), "other.items")
+		if !errors.Is(err, failed) || strings.Contains(fmt.Sprint(err), "not a replicated table") {
+			t.Errorf("StartResync(other.items) when the read failed with %v = %v, want that error", failed, err)
+		}
 	}
 }

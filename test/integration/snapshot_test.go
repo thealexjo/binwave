@@ -4,6 +4,7 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -12,6 +13,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/thealexjo/binwave/internal/schema"
 
 	"github.com/thealexjo/binwave/internal/event"
 	"github.com/thealexjo/binwave/internal/gtid"
@@ -278,7 +281,7 @@ func TestTableDefinitionsDescribeEveryTableAsTableDefinitionDoes(t *testing.T) {
 
 // TestATableIsDescribedByTheNameTheServerKnowsItBy: a server that stores table names in lower case
 // (lower_case_table_names=1) finds a table by its name in any case, and so does its description, alone or
-// with other tables; a server that tells names apart by case describes each table of the same name in
+// with other tables, which names it as the server does; a server that tells names apart by case describes each table of the same name in
 // another case as itself.
 func TestATableIsDescribedByTheNameTheServerKnowsItBy(t *testing.T) {
 	t.Parallel()
@@ -289,16 +292,16 @@ func TestATableIsDescribedByTheNameTheServerKnowsItBy(t *testing.T) {
 		my := testenv.StartMySQL(t, testenv.WithMySQLArgs("--lower-case-table-names=1"))
 		mustExec(t, my, "CREATE TABLE binwave.orders (id INT PRIMARY KEY, v VARCHAR(10))")
 		src := openSource(t, my, mysqlsrc.Options{})
-		tbl, err := src.TableDefinition(ctx, "binwave", "Orders")
-		if err != nil || len(tbl.Columns) != 2 {
-			t.Fatalf("TableDefinition(Orders) = %+v, %v; want the table orders", tbl, err)
+		tbl, err := src.TableDefinition(ctx, "Binwave", "Orders")
+		if err != nil || len(tbl.Columns) != 2 || tbl.FullName() != "binwave.orders" {
+			t.Fatalf("TableDefinition(Binwave.Orders) = %+v, %v; want the table binwave.orders, by that name", tbl, err)
 		}
 		defs, problems, err := src.TableDefinitions(ctx, "binwave", []string{"Orders", "orders"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, name := range []string{"Orders", "orders"} {
-			if def := defs[name]; def == nil || len(def.Columns) != 2 || problems[name] != nil {
+			if def := defs[name]; def == nil || len(def.Columns) != 2 || def.Name != "orders" || problems[name] != nil {
 				t.Errorf("%s: at once %+v, %v; want the table orders", name, def, problems[name])
 			}
 		}
@@ -328,8 +331,8 @@ func TestATableIsDescribedByTheNameTheServerKnowsItBy(t *testing.T) {
 		if defs["ITEMS"] != nil || problems["ITEMS"] == nil {
 			t.Errorf("ITEMS: %+v, %v; want no such table", defs["ITEMS"], problems["ITEMS"])
 		}
-		if _, err := src.TableDefinition(ctx, "binwave", "ITEMS"); err == nil {
-			t.Error("TableDefinition(ITEMS) = nil error, want no such table")
+		if _, err := src.TableDefinition(ctx, "binwave", "ITEMS"); !errors.Is(err, schema.ErrNoTable) {
+			t.Errorf("TableDefinition(ITEMS) = %v, want no such table", err)
 		}
 	})
 }

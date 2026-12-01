@@ -55,16 +55,16 @@ func (s *Source) TableDefinitions(ctx context.Context, database string, tables [
 	}
 	in := "TABLE_SCHEMA = ? AND TABLE_NAME IN (" + strings.Join(names, ", ") + ")"
 
-	err = s.query(ctx, s.readDB(), `SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, CHARACTER_MAXIMUM_LENGTH,
+	err = s.query(ctx, s.readDB(), `SELECT TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, CHARACTER_SET_NAME, CHARACTER_MAXIMUM_LENGTH,
 			NUMERIC_PRECISION, NUMERIC_SCALE, DATETIME_PRECISION, EXTRA
 		FROM information_schema.COLUMNS WHERE `+in+` ORDER BY TABLE_NAME, ORDINAL_POSITION`,
 		args, func(rows *sql.Rows) error {
 			var (
-				table, name, dataType, columnType, nullable, extra string
-				charset                                            sql.NullString
-				charLen, precision, scale, fsp                     sql.NullInt64
+				schemaName, table, name, dataType, columnType, nullable, extra string
+				charset                                                        sql.NullString
+				charLen, precision, scale, fsp                                 sql.NullInt64
 			)
-			if err := rows.Scan(&table, &name, &dataType, &columnType, &nullable, &charset, &charLen, &precision, &scale, &fsp, &extra); err != nil {
+			if err := rows.Scan(&schemaName, &table, &name, &dataType, &columnType, &nullable, &charset, &charLen, &precision, &scale, &fsp, &extra); err != nil {
 				return fmt.Errorf("scan: %w", err)
 			}
 			if _, refused := problems[table]; refused {
@@ -78,7 +78,7 @@ func (s *Source) TableDefinitions(ctx context.Context, database string, tables [
 			}
 			tbl := defs[table]
 			if tbl == nil {
-				tbl = &schema.Table{Database: database, Name: table}
+				tbl = &schema.Table{Database: schemaName, Name: table}
 				defs[table] = tbl
 			}
 			tbl.Columns = append(tbl.Columns, col)
@@ -134,7 +134,7 @@ func (s *Source) TableDefinitions(ctx context.Context, database string, tables [
 // byRequest keys what was read of the tables, by the names the server stores them under, by the names
 // they were asked for: the server finds a table by a name in another case when it does not tell table
 // names apart by case (lower_case_table_names 1 or 2), and so does TableDefinition. A table is described
-// under the name it was asked for.
+// under the names the server has for it, which the stream names it by too.
 func (s *Source) byRequest(ctx context.Context, tables []string, defs map[string]*schema.Table, problems map[string]error) (map[string]*schema.Table, map[string]error, error) {
 	foldCase := -1 // not read yet: only a name not stored as asked needs it
 	out, outProblems := make(map[string]*schema.Table, len(tables)), map[string]error{}
@@ -163,11 +163,10 @@ func (s *Source) byRequest(ctx context.Context, tables []string, defs map[string
 			outProblems[t] = problems[stored]
 		case defs[stored] != nil:
 			def := *defs[stored]
-			def.Name = t
 			def.Columns, def.PrimaryKey, def.Partitions = slices.Clone(def.Columns), slices.Clone(def.PrimaryKey), slices.Clone(def.Partitions)
 			out[t] = &def
 		default:
-			outProblems[t] = errors.New("does not exist or is not visible to the user")
+			outProblems[t] = schema.ErrNoTable
 		}
 	}
 	return out, outProblems, nil

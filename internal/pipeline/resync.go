@@ -123,16 +123,26 @@ func (p *Pipeline) StartResync(ctx context.Context, table string) error {
 	if p.d.Snapshot == nil {
 		return errors.New("this service has no source to read a snapshot from")
 	}
+	// Whether the table is replicated is decided by the name the source has for it, below; by the name
+	// asked for only when the source does not have the table.
 	db, name, ok := cutQualified(table)
-	if !ok || !p.router.Match(db, name) {
-		return fmt.Errorf("%s is not a replicated table (see tables.include and tables.exclude)", table)
+	if !ok || db == "" || name == "" {
+		return fmt.Errorf("%s is not a table name: want database.table", table)
 	}
 	if !p.running.Load() {
 		return fmt.Errorf("%w: resume replication first, a resync begins at a transaction boundary of the stream", ErrNotRunning)
 	}
 	def, err := p.d.Snapshot.TableDefinition(ctx, db, name)
 	if err != nil {
+		if errors.Is(err, schema.ErrNoTable) && !p.router.Match(db, name) {
+			return fmt.Errorf("%s is not a replicated table (see tables.include and tables.exclude)", table)
+		}
 		return err
+	}
+	// A source that does not tell table names apart by case finds a table by its name in another case:
+	// the resync is of the table it found, under the name the stream and the configuration know it by.
+	if table = def.FullName(); !p.router.Match(def.Database, def.Name) {
+		return fmt.Errorf("%s is not a replicated table (see tables.include and tables.exclude)", table)
 	}
 	req := resyncRequest{table: table, def: def, reply: make(chan error, 1)}
 	p.rs.mu.Lock()
