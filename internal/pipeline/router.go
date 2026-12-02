@@ -26,6 +26,12 @@ func (r *Router) Match(database, table string) bool {
 	return r.Selected(database, table) || r.IsShadow(database, table)
 }
 
+// Replicates is Match of a "database.table" name.
+func (r *Router) Replicates(name string) bool {
+	database, table, ok := cutQualified(name)
+	return ok && r.Match(database, table)
+}
+
 // Selected reports whether tables.include and tables.exclude select database.table: the name must
 // match an include pattern and no exclude pattern. Patterns are path.Match globs over
 // "database.table"; the configuration validates them, so a malformed one simply matches nothing here.

@@ -465,6 +465,10 @@ func (p *Pipeline) resumeResync(ctx context.Context, st checkpoint.Resync, k *kn
 	job := &resyncJob{state: st}
 	job.status = p.statusOf(job, snapshot.Progress{Fraction: -1})
 	if st.Pending {
+		if !p.router.Replicates(st.Table) {
+			p.giveUpUnreplicated(ctx, st)
+			return nil
+		}
 		return p.beginPending(ctx, st)
 	}
 
@@ -477,6 +481,10 @@ func (p *Pipeline) resumeResync(ctx context.Context, st checkpoint.Resync, k *kn
 	// The exchange was made when the table carries the marker, or is the shadow table by its UUID: then
 	// with no marker on it the swap was finished and its end not saved.
 	exchanged := marks.Table || marks.Swapped
+	if !exchanged && !p.router.Replicates(st.Table) {
+		p.giveUpUnreplicated(ctx, st)
+		return nil
+	}
 	if !exchanged && marks.ShadowExists && !marks.Shadow {
 		// The name of the shadow table is taken by a table binwave did not make, without the marker or of
 		// another UUID (the old table under it after an exchange carries no marker either, but then the
@@ -809,17 +817,31 @@ func (p *Pipeline) giveUpShadow(ctx context.Context, st checkpoint.Resync) {
 	}
 }
 
+// giveUpUnreplicated gives up a saved resync of a table the configuration no longer replicates: the stream
+// does not read its changes, so its shadow table would miss them. The table is quarantined whatever
+// tables.on_replication_error says: kept aside while it is not replicated, the entry is what keeps it from
+// being written over its stale copy once it is, and stopping would hold back every other table.
+func (p *Pipeline) giveUpUnreplicated(ctx context.Context, st checkpoint.Resync) {
+	p.giveUpShadow(ctx, st)
+	p.setAside(st.Table, errcode.SYNC101, gaveUpReason(st, "the table is not replicated"), st.Autoresync)
+}
+
 // restoreQuarantine puts a table back in quarantine after a resync (or an initial load) that gave up.
 // Recoverable is inherited from the job: if tables.autoresync started it, it gets to try again
 // (bounded, see autoresyncQuarantined); an operator's own `tables resync` failing is not silently
 // retried.
 func (p *Pipeline) restoreQuarantine(st checkpoint.Resync, why string) {
+	p.quarantine(st.Table, errcode.SYNC101, gaveUpReason(st, why), st.Autoresync)
+}
+
+// gaveUpReason is the quarantine reason of a table whose resync gave up, with the reason it had.
+func gaveUpReason(st checkpoint.Resync, why string) string {
 	// The changes of the table since the resync began went to the shadow table, which is gone.
 	reason := why + "; its changes since the resync began are not in the table"
 	if st.Quarantined != "" {
 		reason = st.Quarantined + " (" + reason + ")"
 	}
-	p.quarantine(st.Table, errcode.SYNC101, reason, st.Autoresync)
+	return reason
 }
 
 // holdsResyncs reports whether a resync that cannot go on stops replication instead of being given up:

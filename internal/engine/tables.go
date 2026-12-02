@@ -33,8 +33,9 @@ func (e *Engine) openStore(ctx context.Context) (pipeline.Store, func(), error) 
 	return store, func() { _ = sink.Close() }, nil
 }
 
-// Quarantined returns the tables that are set aside in the saved state. A running service is asked
-// over its control socket instead (control.Client).
+// Quarantined returns the tables that are set aside in the saved state, of those the configuration
+// replicates, as the service lists them. A running service is asked over its control socket instead
+// (control.Client).
 func (e *Engine) Quarantined(ctx context.Context) ([]checkpoint.Quarantined, error) {
 	store, closeStore, err := e.openStore(ctx)
 	if err != nil {
@@ -49,7 +50,12 @@ func (e *Engine) Quarantined(ctx context.Context) ([]checkpoint.Quarantined, err
 	if !found {
 		return nil, nil
 	}
-	return checkpoint.DecodeQuarantine(pos.Quarantine)
+	entries, err := checkpoint.DecodeQuarantine(pos.Quarantine)
+	if err != nil {
+		return nil, fmt.Errorf("load the saved state: %w", err)
+	}
+	router := pipeline.NewRouter(e.cfg.Tables)
+	return slices.DeleteFunc(entries, func(q checkpoint.Quarantined) bool { return !router.Replicates(q.Table) }), nil
 }
 
 // Release takes tables out of quarantine in the saved state: from then on their changes are

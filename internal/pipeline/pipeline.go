@@ -271,6 +271,7 @@ func New(cfg *config.Config, d Deps) (*Pipeline, error) {
 		resyncs:  make(map[string]*resyncJob),
 		reading:  make(map[string]*resyncJob),
 	}
+	p.q.replicates = p.router.Replicates
 	if p.log == nil {
 		p.log = slog.New(slog.DiscardHandler)
 	}

@@ -42,6 +42,9 @@ type quarantineSet struct {
 	// source (replication.initial_position: snapshot) that walk is what makes a transaction cost
 	// O(tables). Drained by drainFresh.
 	fresh []string
+	// replicates reports whether the configuration replicates a table; nil replicates every one. The
+	// entry of a table it does not replicate is kept, but not listed or acted on.
+	replicates func(table string) bool
 }
 
 // skip reports whether a change of the table, made by the transaction, is dropped. changed
@@ -197,15 +200,30 @@ func (q *quarantineSet) isQuarantined(table string) bool {
 	return ok && !e.Released()
 }
 
-// active lists the tables that are quarantined, not the released ones waiting for their fence.
+// active lists the replicated tables that are quarantined, not the released ones waiting for their fence.
 func (q *quarantineSet) active() []checkpoint.Quarantined {
 	var out []checkpoint.Quarantined
-	for _, e := range q.list() {
+	for _, e := range q.listed() {
 		if !e.Released() {
 			out = append(out, e)
 		}
 	}
 	return out
+}
+
+// listed lists the entries of the tables the configuration replicates.
+func (q *quarantineSet) listed() []checkpoint.Quarantined {
+	var out []checkpoint.Quarantined
+	for _, e := range q.list() {
+		if q.replicated(e.Table) {
+			out = append(out, e)
+		}
+	}
+	return out
+}
+
+func (q *quarantineSet) replicated(table string) bool {
+	return q.replicates == nil || q.replicates(table)
 }
 
 func (q *quarantineSet) list() []checkpoint.Quarantined {
@@ -243,13 +261,18 @@ func (p *Pipeline) quarantine(table string, code errcode.Code, reason string, re
 	if p.cfg.Tables.OnReplicationError != config.OnErrorQuarantine {
 		return false
 	}
+	p.setAside(table, code, reason, recoverable)
+	return true
+}
+
+// setAside is quarantine whatever tables.on_replication_error says.
+func (p *Pipeline) setAside(table string, code errcode.Code, reason string, recoverable bool) {
 	if !p.q.add(table, code, reason, recoverable, p.d.Now()) {
-		return true
+		return
 	}
 	p.log.Error("["+string(code)+"] table quarantined", "table", table, "code", code, "detail", reason, "recoverable", recoverable)
 	p.d.Observer.QuarantineChanged(p.q.active())
 	p.qChanged.Store(true)
-	return true
 }
 
 // causeCode names the kind of a data-path error (docs/reference/error-codes.md) from its Go type,
@@ -333,17 +356,26 @@ func (p *Pipeline) loadQuarantine(pos checkpoint.Position) error {
 	if unsaved {
 		p.qChanged.Store(true)
 	}
+	aside := 0
 	for _, e := range added {
+		if !p.q.replicated(e.Table) {
+			aside++
+			continue
+		}
 		p.log.Warn("["+e.Code+"] table still quarantined", "table", e.Table, "code", e.Code, "since", e.Since, "detail", e.Reason)
+	}
+	if aside > 0 {
+		// Kept, not listed: a table replicated again is quarantined again, its copy in ClickHouse behind.
+		p.log.Info("quarantined tables not replicated by the configuration are left aside", "count", aside)
 	}
 	p.d.Observer.QuarantineChanged(p.q.active())
 	return nil
 }
 
-// Quarantined returns the tables that are set aside, in the running pipeline or, while
+// Quarantined returns the replicated tables that are set aside, in the running pipeline or, while
 // replication is paused, as it was when it stopped.
 func (p *Pipeline) Quarantined() []checkpoint.Quarantined {
-	list := p.q.list()
+	list := p.q.listed()
 	sort.Slice(list, func(i, j int) bool { return list[i].Table < list[j].Table })
 	return list
 }

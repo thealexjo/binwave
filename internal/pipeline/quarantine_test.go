@@ -3,6 +3,7 @@ package pipeline
 import (
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"strings"
@@ -681,6 +682,198 @@ func TestTheStartPositionIsReportedBeforeAnythingIsRead(t *testing.T) {
 
 			if !slices.Contains(obs.calls, "loaded u:1-7") {
 				t.Errorf("observer calls %v, want the loaded position", obs.calls)
+			}
+		})
+	}
+}
+
+// TestAQuarantinedTableTheConfigurationNoLongerReplicatesIsSetAsideQuietly: a quarantined table added to
+// tables.exclude is not replicated, so it is not listed, counted, logged at every start or resynced
+// automatically. Its entry stays in the saved state: its copy in ClickHouse missed changes, and a table
+// replicated again is quarantined again, until a resync reads it.
+func TestAQuarantinedTableTheConfigurationNoLongerReplicatesIsSetAsideQuietly(t *testing.T) {
+	saved := checkpoint.Position{Tables: "{}", GTIDSet: "u:1-7", Version: 70, Quarantine: checkpoint.EncodeQuarantine([]checkpoint.Quarantined{
+		{Table: "shop.items", Code: "CONV102", Reason: "r1"},
+		{Table: "shop.gone", Code: "TBL105", Reason: "r2", Recoverable: true},
+	})}
+	start := func(t *testing.T, exclude []string) (*Pipeline, *harness, string) {
+		t.Helper()
+		h := newHarness(t)
+		h.cfg.Tables.Exclude = exclude
+		h.cfg.Tables.Autoresync = true
+		h.store.pos, h.store.found = saved, true
+		h.obs = &fakeObserver{}
+		// A resync that began would read the table first: failing that read keeps the test from needing Run.
+		h.snapshot = &fakeSnapshot{defErr: errors.New("not read")}
+		var out strings.Builder
+		var mu sync.Mutex
+		h.logger = slog.New(slog.NewTextHandler(writerFunc(func(b []byte) (int, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			return out.Write(b)
+		}), &slog.HandlerOptions{Level: slog.LevelInfo}))
+		p := h.pipeline(t)
+		if err := p.Prepare(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		return p, h, out.String()
+	}
+
+	p, h, log := start(t, []string{"shop.gone"})
+	if got := quarantinedTables(p.Quarantined()); !slices.Equal(got, []string{"shop.items"}) {
+		t.Errorf("Quarantined() = %v, want only the replicated shop.items", got)
+	}
+	if got := h.obs.(*fakeObserver).quarantined; got != 1 {
+		t.Errorf("quarantined tables reported = %d, want 1", got)
+	}
+	if strings.Contains(log, "table=shop.gone") || !strings.Contains(log, "table=shop.items") {
+		t.Errorf("log = %q, want shop.items logged as still quarantined and shop.gone not", log)
+	}
+	if !strings.Contains(log, "not replicated") || !strings.Contains(log, "count=1") {
+		t.Errorf("log = %q, want one line saying how many quarantined tables are not replicated", log)
+	}
+	p.autoresyncAttempts = map[string]int{} // made by Run
+	if err := p.autoresyncQuarantined(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.snapshot.(*fakeSnapshot).defs; got != 0 {
+		t.Errorf("autoresync read %d tables, want none: the recoverable shop.gone is not replicated", got)
+	}
+	if err := p.SaveQuarantine(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	entries, _ := checkpoint.DecodeQuarantine(h.store.current().Quarantine)
+	if got := quarantinedTables(entries); !slices.Equal(got, []string{"shop.gone", "shop.items"}) {
+		t.Errorf("saved quarantine = %v, want shop.gone kept for when it is replicated again", got)
+	}
+
+	p, h, _ = start(t, nil)
+	if got := quarantinedTables(p.Quarantined()); !slices.Equal(got, []string{"shop.gone", "shop.items"}) {
+		t.Errorf("Quarantined() replicated again = %v, want shop.gone quarantined again", got)
+	}
+	if got := h.obs.(*fakeObserver).quarantined; got != 2 {
+		t.Errorf("quarantined tables reported replicated again = %d, want 2", got)
+	}
+}
+
+func quarantinedTables(entries []checkpoint.Quarantined) []string {
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Table)
+	}
+	slices.Sort(names)
+	return names
+}
+
+// TestASavedResyncOfATableTheConfigurationNoLongerReplicatesIsGivenUp: a resync saved before its table was
+// added to tables.exclude is not continued: the stream does not read the table's changes any more, so its
+// shadow table would miss them, and swapping it in would put an incomplete table in place. It is given up
+// with its shadow table, which held the table's changes since the resync began, and the table is
+// quarantined with the reason it had, whatever tables.on_replication_error says: kept aside while it is not
+// replicated, and quarantined once it is, its changes not written over its stale copy. A swap made before
+// the restart is finished: the stream had reached its end.
+func TestASavedResyncOfATableTheConfigurationNoLongerReplicatesIsGivenUp(t *testing.T) {
+	cursor, err := checkpoint.EncodeCursor([]any{int64(1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reading := func(e *checkpoint.Resync) { e.Cursor, e.Rows = cursor, 1 }
+	cases := []struct {
+		name     string
+		stage    func(*checkpoint.Resync)
+		swapped  bool // the exchange was made before the restart, its end not saved
+		policy   config.ReplicationErrorPolicy
+		operator bool // tables resync of a table that was not quarantined, not an autoresync
+	}{
+		{name: "reading", stage: reading},
+		{name: "read in full", stage: func(e *checkpoint.Resync) { e.Rows, e.Done, e.Final = 1, true, fence(1) }},
+		{name: "to begin again", stage: func(e *checkpoint.Resync) { e.Pending = true }},
+		{name: "swapped", stage: func(e *checkpoint.Resync) { e.Rows, e.Done, e.Final = 1, true, fence(1) }, swapped: true},
+		{name: "reading, stop", stage: reading, policy: config.OnErrorStop},
+		{name: "operator's, stop", stage: reading, policy: config.OnErrorStop, operator: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			items := itemsTable()
+			entry := checkpoint.Resync{
+				Table: "shop.items", Shadow: "items__resync", ShadowUUID: savedUUID, Version: 1, Since: fence(1),
+				Quarantined: "r1", Autoresync: true,
+			}
+			wantReason := "r1 (the table is not replicated"
+			if c.operator {
+				entry.Quarantined, entry.Autoresync = "", false
+				wantReason = "the table is not replicated"
+			}
+			c.stage(&entry)
+			h := newHarness(t)
+			h.cfg.Tables.Exclude = []string{"shop.items"}
+			if c.policy != "" {
+				h.cfg.Tables.OnReplicationError = c.policy
+			}
+			snap := &fakeSnapshot{rows: [][]any{{int64(1), "a"}, {int64(2), "b"}}, executed: fence(1)}
+			h.snapshot = snap
+			h.store.pos, h.store.found = checkpoint.Position{
+				Tables: "{}", GTIDSet: fence(1), Version: 1, Resync: checkpoint.EncodeResyncs([]checkpoint.Resync{entry}),
+			}, true
+			if c.swapped {
+				h.sink.uuids = map[string]string{"shop.items": savedUUID}
+				h.sink.tables["shop.items"] = map[string]cell{"1|": {version: 1, values: []any{int64(1), "a"}}}
+			} else {
+				h.sink.shapes = map[string]chsink.TableShape{"shop.items__resync": {Exists: true}}
+				h.sink.marked = map[string]bool{"shop.items__resync": true}
+				h.sink.uuids = map[string]string{"shop.items__resync": savedUUID}
+				h.sink.tables["shop.items__resync"] = map[string]cell{"1|": {version: 1, values: []any{int64(1), "a"}}}
+			}
+			// A change of the excluded table, which the stream does not apply to the shadow table.
+			h.source.script = []scriptedTx{uuidTx(2, deleteRows(items, 1, "a"))}
+
+			if err := h.run(t); err != nil {
+				t.Fatalf("Run() = %v", err)
+			}
+
+			pos := h.store.current()
+			if pos.Resync != "" {
+				t.Errorf("the resync is still saved: %s", pos.Resync)
+			}
+			if snap.reads != 0 {
+				t.Errorf("the table was read %d times, want none", snap.reads)
+			}
+			entries, err := checkpoint.DecodeQuarantine(pos.Quarantine)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c.swapped {
+				if len(entries) != 0 {
+					t.Errorf("quarantine = %+v, want none: the resync was finished", entries)
+				}
+				return
+			}
+			if n := h.sink.swapped(); n != 0 {
+				t.Errorf("%d swaps, want none: the shadow table misses the changes the stream did not read", n)
+			}
+			if len(h.sink.drops) != 1 || h.sink.drops[0].Table != "items__resync" {
+				t.Errorf("drops = %+v, want the shadow table dropped", h.sink.drops)
+			}
+			if len(entries) != 1 || entries[0].Table != "shop.items" || entries[0].Code != string(errcode.SYNC101) ||
+				!strings.HasPrefix(entries[0].Reason, wantReason) || entries[0].Recoverable == c.operator {
+				t.Fatalf("quarantine = %+v, want shop.items with the reason %q, recoverable unless the operator began it", entries, wantReason)
+			}
+
+			again := newHarness(t)
+			again.cfg.Tables.OnReplicationError = h.cfg.Tables.OnReplicationError
+			again.store.pos, again.store.found = pos, true
+			again.source.script = []scriptedTx{uuidTx(3, insertRows(items, 3, "c"))}
+			p := again.pipeline(t)
+			if err := again.runPipeline(t, p); err != nil {
+				t.Fatalf("Run() replicated again = %v", err)
+			}
+			if got := quarantinedTables(p.Quarantined()); !slices.Equal(got, []string{"shop.items"}) {
+				t.Errorf("Quarantined() replicated again = %v, want shop.items", got)
+			}
+			if got := live(t, again, "shop.items"); len(got) != 0 {
+				t.Errorf("rows replicated again = %v, want none written over the stale copy", got)
 			}
 		})
 	}
