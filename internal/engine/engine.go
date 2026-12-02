@@ -226,14 +226,15 @@ func (e *Engine) run(ctx context.Context, hooks app.Hooks) error {
 			e.hub.Failed(f)
 		}
 	}
-	e.setActive(&activeRun{repl: replication, p: p, src: src})
-	defer e.setActive(nil)
 	// Where replication starts and which tables are set aside are settled before anything is
-	// read: the control channel needs the list, and a service that starts paused must start from
-	// the moment it was started, not from the moment it is resumed.
+	// read: a service that starts paused must start from the moment it was started, not from the
+	// moment it is resumed. The control channel acts on the run only then; before, it answers that
+	// the service is starting, not with what a run that has not read its saved state holds.
 	if err := p.Prepare(ctx); err != nil {
 		return classify(err)
 	}
+	e.setActive(&activeRun{repl: replication, p: p, src: src})
+	defer e.setActive(nil)
 
 	if !cfg.Replication.AutostartEnabled() {
 		// The service is up: both databases were reached and the rights checked, which is what

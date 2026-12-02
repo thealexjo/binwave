@@ -4,8 +4,11 @@ package e2e
 
 import (
 	"bytes"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -134,6 +137,81 @@ func TestReleaseNeedsTheAcknowledgementOfTheDataGap(t *testing.T) {
 
 	if code != 2 || !strings.Contains(out, "--accept-data-gap") || !strings.Contains(out, "stay missing in ClickHouse") {
 		t.Errorf("exit %d, output:\n%s", code, out)
+	}
+}
+
+// TestTheQuarantineIsNotKnownUntilTheSavedStateIsRead: a restarted service answers on its control
+// socket before it has read its saved state. Until then the quarantined tables are not known, and
+// replica issues says so and fails, rather than report none: a script that retries it until it
+// succeeds must not stop on an empty list.
+func TestTheQuarantineIsNotKnownUntilTheSavedStateIsRead(t *testing.T) {
+	t.Parallel()
+	s := newStack(t)
+	s.mustExec("CREATE TABLE binwave.later (id INT, v INT NOT NULL)")
+	cfg := s.writeConfig(settings{store: "file"})
+
+	p := startBinwave(t, cfg)
+	eventually(t, 60*time.Second, "the keyless table to be quarantined", func() (bool, string) {
+		return strings.Join(s.quarantinedTables(), ",") == "binwave.later", tail(p.logs(), 300)
+	})
+	if code := p.term(30 * time.Second); code != 0 {
+		t.Fatalf("graceful stop exited with %d", code)
+	}
+
+	// The saved state is read from a pipe now: the read waits until the test writes into it.
+	path := filepath.Join(s.dir, "checkpoint.json")
+	saved, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	p = startBinwave(t, cfg)
+	var pipe *os.File
+	t.Cleanup(func() {
+		if pipe != nil {
+			_ = pipe.Close()
+		}
+	})
+	eventually(t, 60*time.Second, "the service to read its saved state", func() (bool, string) {
+		// A pipe opens for writing without waiting only once something reads it.
+		f, err := os.OpenFile(path, os.O_WRONLY|syscall.O_NONBLOCK, 0)
+		if err != nil {
+			return false, err.Error() + "\n" + tail(p.logs(), 300)
+		}
+		pipe = f
+		return true, ""
+	})
+
+	out, code := binwaveCmd(t, "replica", "issues", "--config", cfg)
+	if code != 1 || !strings.Contains(out, "=== quarantined tables ===\nnot known yet") {
+		t.Errorf("while the saved state is read: exit %d, output:\n%s", code, out)
+	}
+
+	// The read that waits gets the state through the pipe; the later ones find the file again.
+	if err := os.WriteFile(path+".new", saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pipe.Write(saved); err != nil {
+		t.Fatal(err)
+	}
+	if err := pipe.Close(); err != nil {
+		t.Fatal(err)
+	}
+	pipe = nil
+	eventually(t, 60*time.Second, "the quarantined table to be listed", func() (bool, string) {
+		out, code := binwaveCmd(t, "replica", "issues", "--config", cfg)
+		return code == 0 && strings.Contains(out, "=== quarantined tables ===\ntotal: 1 (TBL101: 1)") && strings.Contains(out, "binwave.later"), out
+	})
+	if code := p.term(30 * time.Second); code != 0 {
+		t.Errorf("graceful stop exited with %d", code)
 	}
 }
 
