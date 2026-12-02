@@ -149,7 +149,7 @@ func (c *Client) Change(ctx context.Context, req ChangeRequest) error {
 		}
 		return &TableError{Table: req.Source, Missing: true, Err: fmt.Errorf(
 			"clickhouse table %s lacks the change of the source (the statements are in the log) and ddl.dry_run is set, so binwave did not apply it; "+
-				"ddl.on_missing_structure: quarantine would set the table aside and go on, at the price of the changes made meanwhile", table)}
+				dryRunQuarantine, table)}
 	}
 	for _, s := range stmts {
 		if err := c.conn.Exec(ctx, s); err != nil {

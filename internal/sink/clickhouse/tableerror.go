@@ -6,6 +6,11 @@ import (
 	ch "github.com/ClickHouse/clickhouse-go/v2"
 )
 
+// dryRunQuarantine ends the error of a structure that ddl.dry_run left as it is: what quarantine would
+// do instead of the stop, and what brings the table back.
+const dryRunQuarantine = "ddl.on_missing_structure: quarantine would set the table aside and go on, " +
+	"until binwave snapshot resync, with ddl.dry_run off, brings it back with its history"
+
 // TableError is a problem of one table that no retry and no other table's success can change: it
 // has no usable key, a column the client cannot insert, a structure that does not match the
 // ClickHouse table, a table or column that is gone. The pipeline sets such a table aside (or

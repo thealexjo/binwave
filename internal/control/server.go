@@ -139,18 +139,8 @@ func handler(b Backend) http.Handler {
 		}
 		reply(w, err, entries)
 	})
-	mux.HandleFunc("POST /v1/tables/release", func(w http.ResponseWriter, r *http.Request) {
-		var req releaseRequest
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req); err != nil {
-			reply(w, fmt.Errorf("the request is not valid JSON: %w", err), nil)
-			return
-		}
-		if !req.AcceptDataGap {
-			reply(w, ErrDataGapNotAccepted, nil)
-			return
-		}
-		released, unknown, err := b.Release(r.Context(), req.Tables)
-		reply(w, err, releaseResponse{Released: nonNil(released), Unknown: nonNil(unknown)})
+	mux.HandleFunc("POST /v1/tables/release", func(w http.ResponseWriter, _ *http.Request) {
+		reply(w, ErrReleaseRemoved, nil)
 	})
 	mux.HandleFunc("POST /v1/tables/resync", func(w http.ResponseWriter, r *http.Request) {
 		var req resyncRequest
@@ -183,20 +173,16 @@ func handler(b Backend) http.Handler {
 	return mux
 }
 
-func nonNil(s []string) []string {
-	if s == nil {
-		return []string{}
-	}
-	return s
-}
-
 // reply writes the result of an operation: the body on success, an error body otherwise.
 func reply(w http.ResponseWriter, err error, body any) {
 	w.Header().Set("Content-Type", "application/json")
 	if err != nil {
 		code := http.StatusInternalServerError
-		if errors.Is(err, ErrStarting) {
+		switch {
+		case errors.Is(err, ErrStarting):
 			code = http.StatusServiceUnavailable
+		case errors.Is(err, ErrReleaseRemoved):
+			code = http.StatusGone
 		}
 		w.WriteHeader(code)
 		_ = json.NewEncoder(w).Encode(errorBody{Error: err.Error()})

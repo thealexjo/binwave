@@ -105,28 +105,6 @@ func (b *controlBackend) Quarantined(context.Context) ([]checkpoint.Quarantined,
 	return a.p.Quarantined(), nil
 }
 
-func (b *controlBackend) Release(ctx context.Context, tables []string) (released, unknown []string, err error) {
-	a, err := b.run()
-	if err != nil {
-		return nil, nil, err
-	}
-	// The fence: what the source has executed now. Changes of the released tables up to it stay
-	// dropped, so nothing from the time before the cause was fixed is replayed.
-	fence, err := a.src.ExecutedGTIDSet(ctx)
-	if err != nil {
-		return nil, nil, fmt.Errorf("read the position of the source for the fence: %w", err)
-	}
-	released, unknown = a.p.Release(tables, fence)
-	// A running pipeline saves the change with its next position. A paused one has no next
-	// position, so the list is written now, and a resume waits until it is.
-	if len(released) > 0 {
-		if _, err := a.repl.whilePaused(func() error { return a.p.SaveQuarantine(ctx) }); err != nil {
-			return nil, nil, err
-		}
-	}
-	return released, unknown, nil
-}
-
 func (b *controlBackend) Resync(ctx context.Context, tables []string) ([]control.ResyncResult, error) {
 	a, err := b.run()
 	if err != nil {

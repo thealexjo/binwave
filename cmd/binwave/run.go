@@ -16,6 +16,7 @@ import (
 	"github.com/thealexjo/binwave/internal/config"
 	"github.com/thealexjo/binwave/internal/control"
 	"github.com/thealexjo/binwave/internal/engine"
+	"github.com/thealexjo/binwave/internal/errcode"
 	"github.com/thealexjo/binwave/internal/observability"
 	"github.com/thealexjo/binwave/internal/sdnotify"
 )
@@ -29,10 +30,9 @@ type runDeps struct {
 	serve func(addr string, h http.Handler, log *slog.Logger) (stop func(), err error)
 	// newChecker builds what `binwave check --connect` runs.
 	newChecker func(cfg *config.Config, log *slog.Logger) (checker, error)
-	// newTables builds what `binwave tables` runs.
+	// newTables builds the reader of the saved state, for `binwave replica issues` without a running service.
 	newTables func(cfg *config.Config, log *slog.Logger) (tablesAdmin, error)
-	// newControl builds the client of the control socket for `binwave replica`, `binwave snapshot` and
-	// `binwave tables`.
+	// newControl builds the client of the control socket for `binwave replica` and `binwave snapshot`.
 	newControl func(socket string) controlClient
 }
 
@@ -41,10 +41,9 @@ type checker interface {
 	Check(ctx context.Context, out io.Writer) error
 }
 
-// tablesAdmin manages the quarantined tables of the saved state, without a running service.
+// tablesAdmin reads the quarantined tables of the saved state, without a running service.
 type tablesAdmin interface {
 	Quarantined(ctx context.Context) ([]checkpoint.Quarantined, error)
-	Release(ctx context.Context, tables []string, force bool) (released, unknown []string, err error)
 }
 
 func productionDeps() runDeps {
@@ -130,6 +129,9 @@ func runRun(ctx context.Context, args []string, stderr io.Writer, deps runDeps) 
 	}
 
 	log.Info("starting", "config", *configPath)
+	for _, w := range cfg.Warnings() {
+		log.Warn("["+string(errcode.CFG201)+"] configuration warning", "code", errcode.CFG201, "detail", w)
+	}
 	if err := app.Run(ctx, app.Deps{
 		Logger:          log,
 		Notifier:        notifier,

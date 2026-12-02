@@ -145,7 +145,7 @@ func (c *Client) Rebuild(ctx context.Context, req RebuildRequest) (err error) {
 		if err == nil && ops.planned() {
 			err = &TableError{Table: req.Source, Missing: true, Err: fmt.Errorf(
 				"clickhouse table %s carries the swap of a rebuild that a crash interrupted, which is to be finished, and ddl.dry_run is set, so binwave did not do it (the statements are in the log); "+
-					"ddl.on_missing_structure: quarantine would set the table aside and go on, at the price of the changes made meanwhile", table)}
+					dryRunQuarantine, table)}
 		}
 	}()
 	// The marker of a rebuild on the table says the swap of one was made and not finished (a crash came
@@ -287,7 +287,7 @@ func (c *Client) Rebuild(ctx context.Context, req RebuildRequest) (err error) {
 		}
 		return &TableError{Table: req.Source, Missing: true, Err: fmt.Errorf(
 			"clickhouse table %s has to be rebuilt under the new sort key (%s) and ddl.dry_run is set, so binwave did not do it (the statements are in the log); "+
-				"ddl.on_missing_structure: quarantine would set the table aside and go on, at the price of the changes made meanwhile", table, strings.Join(req.Key, ", "))}
+				dryRunQuarantine, table, strings.Join(req.Key, ", "))}
 	}
 
 	var wrote uint64

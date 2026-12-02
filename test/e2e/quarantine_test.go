@@ -87,9 +87,9 @@ func TestAServiceWithATableItCannotReplicateStaysUp(t *testing.T) {
 	}
 }
 
-// TestTheOperatorFlowWithARunningService: list, fix the cause, release, all through the control
-// channel of the running service; the table replicates again from then on, with the gap
-// documented rather than hidden.
+// TestTheOperatorFlowWithARunningService: look at the quarantine, fix the cause, resync, all through
+// the control channel of the running service; the table comes back with its history, the changes
+// made while it was set aside included.
 func TestTheOperatorFlowWithARunningService(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -100,43 +100,31 @@ func TestTheOperatorFlowWithARunningService(t *testing.T) {
 	eventually(t, 60*time.Second, "the keyless table to be quarantined", func() (bool, string) {
 		return strings.Join(s.quarantinedTables(), ",") == "binwave.later", tail(p.logs(), 300)
 	})
-	s.mustExec("INSERT INTO binwave.later VALUES (1, 1), (2, 2)") // lost for ClickHouse: the table is set aside
+	s.mustExec("INSERT INTO binwave.later VALUES (1, 1), (2, 2)") // not in ClickHouse while the table is set aside
 
 	out, code := binwaveCmd(t, "replica", "issues", "--config", cfg)
 	if code != 0 || !strings.Contains(out, "=== quarantined tables ===\ntotal: 1") || !strings.Contains(out, "binwave.later") {
 		t.Errorf("replica issues on a running service: exit %d, output:\n%s", code, out)
 	}
 
-	// The operator fixes the cause: the table gets a key. Then releases it, without stopping anything.
+	// The operator fixes the cause: the table gets a key. Then resyncs it, without stopping anything.
 	s.mustExec("ALTER TABLE binwave.later ADD PRIMARY KEY (id)")
-	out, code = binwaveCmd(t, "tables", "release", "--accept-data-gap", "--config", cfg, "binwave.later")
-	if code != 0 || !strings.Contains(out, "released binwave.later") || !strings.Contains(out, "not in ClickHouse") {
-		t.Fatalf("tables release on a running service: exit %d, output:\n%s", code, out)
+	out, code = binwaveCmd(t, "snapshot", "resync", "--config", cfg, "binwave.later")
+	if code != 0 || !strings.Contains(out, "binwave.later: resync begun") {
+		t.Fatalf("snapshot resync on a running service: exit %d, output:\n%s", code, out)
 	}
-	if p.exited() {
-		t.Fatalf("the service exited (%d) on a release", p.exit)
-	}
-	if got := s.quarantinedTables(); len(got) != 0 {
-		t.Errorf("still quarantined: %v", got)
-	}
+	s.expectIDs(t, "later", []int32{1, 2})
+	eventually(t, 60*time.Second, "the table out of quarantine", func() (bool, string) {
+		return len(s.quarantinedTables()) == 0, strings.Join(s.quarantinedTables(), ",")
+	})
 
-	s.mustExec("INSERT INTO binwave.later VALUES (3, 3), (4, 4)")
-	s.expectIDs(t, "later", []int32{3, 4}) // the gap: rows 1 and 2 were never in ClickHouse
+	s.mustExec("INSERT INTO binwave.later VALUES (3, 3)")
+	s.expectIDs(t, "later", []int32{1, 2, 3})
+	if out, code := binwaveCmd(t, "replica", "issues", "--config", cfg); code != 0 || !strings.Contains(out, "=== quarantined tables ===\nnone\n") {
+		t.Errorf("replica issues after the resync: exit %d, output:\n%s", code, out)
+	}
 	if code := p.term(30 * time.Second); code != 0 {
 		t.Errorf("graceful stop exited with %d", code)
-	}
-}
-
-// TestReleaseNeedsTheAcknowledgementOfTheDataGap: the command refuses without the flag and names it.
-func TestReleaseNeedsTheAcknowledgementOfTheDataGap(t *testing.T) {
-	t.Parallel()
-	s := newStack(t)
-	cfg := s.writeConfig(settings{store: "file"})
-
-	out, code := binwaveCmd(t, "tables", "release", "--config", cfg, "binwave.later")
-
-	if code != 2 || !strings.Contains(out, "--accept-data-gap") || !strings.Contains(out, "stay missing in ClickHouse") {
-		t.Errorf("exit %d, output:\n%s", code, out)
 	}
 }
 
@@ -215,7 +203,9 @@ func TestTheQuarantineIsNotKnownUntilTheSavedStateIsRead(t *testing.T) {
 	}
 }
 
-// TestTheOperatorFlowWithAStoppedService: the same with the service stopped, on the saved state.
+// TestTheOperatorFlowWithAStoppedService: the quarantine is read from the saved state while the
+// service is stopped; after the cause is fixed and the service started, a resync brings the table
+// back with its history.
 func TestTheOperatorFlowWithAStoppedService(t *testing.T) {
 	t.Parallel()
 	s := newStack(t)
@@ -227,8 +217,6 @@ func TestTheOperatorFlowWithAStoppedService(t *testing.T) {
 		return strings.Join(s.quarantinedTables(), ",") == "binwave.later", tail(p.logs(), 300)
 	})
 	s.mustExec("INSERT INTO binwave.later VALUES (1, 1), (2, 2)")
-	// Stopped right after the rows, whether or not the service has read them: the fence of the
-	// release keeps the changes of the time before the fix out.
 	if code := p.term(30 * time.Second); code != 0 {
 		t.Fatalf("graceful stop exited with %d", code)
 	}
@@ -238,15 +226,6 @@ func TestTheOperatorFlowWithAStoppedService(t *testing.T) {
 		t.Errorf("replica issues: exit %d, output:\n%s", code, out)
 	}
 	s.mustExec("ALTER TABLE binwave.later ADD PRIMARY KEY (id)")
-	out, code = binwaveCmd(t, "tables", "release", "--accept-data-gap", "--config", cfg, "binwave.later")
-	if code != 0 || !strings.Contains(out, "released binwave.later") {
-		t.Fatalf("tables release: exit %d, output:\n%s", code, out)
-	}
-	// Until the stream passes the fence the list shows the table as released, not as quarantined.
-	if out, _ := binwaveCmd(t, "replica", "issues", "--config", cfg); !strings.Contains(out, "(saved state) ===\nnone\nreleased: 1") ||
-		!strings.Contains(out, "binwave.later") || !strings.Contains(out, "released, replicates after its fence") {
-		t.Errorf("after the release the list shows: %s", out)
-	}
 
 	p = startBinwave(t, cfg)
 	t.Cleanup(func() {
@@ -255,11 +234,14 @@ func TestTheOperatorFlowWithAStoppedService(t *testing.T) {
 		}
 	})
 	p.waitStarted()
-	s.mustExec("INSERT INTO binwave.later VALUES (3, 3), (4, 4)")
-	s.expectIDs(t, "later", []int32{3, 4})
-	if got := s.quarantinedTables(); len(got) != 0 {
-		t.Errorf("still quarantined: %v", got)
+	if out, code := binwaveCmd(t, "snapshot", "resync", "--config", cfg, "binwave.later"); code != 0 {
+		t.Fatalf("snapshot resync: exit %d, output:\n%s", code, out)
 	}
+	s.mustExec("INSERT INTO binwave.later VALUES (3, 3)")
+	s.expectIDs(t, "later", []int32{1, 2, 3})
+	eventually(t, 60*time.Second, "the table out of quarantine", func() (bool, string) {
+		return len(s.quarantinedTables()) == 0, strings.Join(s.quarantinedTables(), ",")
+	})
 }
 
 // expectIDs waits until the ids of the live rows of a ClickHouse table are exactly want.

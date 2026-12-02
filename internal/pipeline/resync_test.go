@@ -2023,3 +2023,21 @@ func TestAResyncOfATableTheSourceDoesNotFindOutsideTheConfigurationSaysItIsNotRe
 		}
 	}
 }
+
+// TestAResyncUnderADryRunSaysToTurnItOff: a resync creates, swaps and drops tables, which a dry run
+// does not; it is also the only way a quarantined table comes back, so the refusal names the way.
+func TestAResyncUnderADryRunSaysToTurnItOff(t *testing.T) {
+	h := newHarness(t)
+	h.cfg.DDL.DryRun = true
+	h.snapshot = &fakeSnapshot{}
+	p := h.pipeline(t)
+
+	err := p.startResync(context.Background(), "shop.items", itemsTable(), "", 0, resyncOrigin{})
+
+	if err == nil || !strings.Contains(err.Error(), "turn ddl.dry_run off for the resync") {
+		t.Errorf("startResync() = %v, want a refusal that says to turn ddl.dry_run off", err)
+	}
+	if len(h.sink.ensures) != 0 || len(p.resyncs) != 0 {
+		t.Errorf("a table was made (%d) or a resync begun (%d) under a dry run", len(h.sink.ensures), len(p.resyncs))
+	}
+}

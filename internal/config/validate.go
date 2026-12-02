@@ -47,6 +47,17 @@ func oneOf[T ~string](v *validator, field string, value T, allowed ...T) {
 	}
 }
 
+// Warnings names what a valid combination of settings leaves the operator to know: the service starts
+// with it, and says it.
+func (c *Config) Warnings() []string {
+	var out []string
+	if c.DDL.DryRun && c.DDL.OnMissingStructure == OnMissingQuarantine && c.Tables.OnReplicationError == OnErrorQuarantine {
+		out = append(out, "ddl.on_missing_structure: quarantine with ddl.dry_run: a table set aside for a missing table or column "+
+			"comes back only by binwave snapshot resync, which needs ddl.dry_run off")
+	}
+	return out
+}
+
 // Validate checks the configuration and reports all problems at once.
 func (c *Config) Validate() error {
 	v := &validator{}

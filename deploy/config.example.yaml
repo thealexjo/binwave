@@ -39,7 +39,7 @@ replication:
     # chunk_max_bytes: 32MiB         # a chunk is held in memory whole: this bounds it whatever chunk_size says; 0 removes the bound
 
 control:
-  # socket: /run/binwave/binwave.sock  # Unix socket for `binwave replica`, `binwave snapshot` and `binwave tables`; private to the service's user; the default; without its directory the service runs with no channel; binwave@<instance>: /run/binwave/<instance>/binwave.sock
+  # socket: /run/binwave/binwave.sock  # Unix socket for `binwave replica` and `binwave snapshot`; private to the service's user; the default; without its directory the service runs with no channel; binwave@<instance>: /run/binwave/<instance>/binwave.sock
 
 checkpoint:
   # store: clickhouse               # clickhouse | file
@@ -83,8 +83,8 @@ ddl:
   # dry_run: false                  # true: nothing is executed, the log shows the statements to run. Use it to preview, or to keep the ClickHouse schema by hand and run the logged statements yourself
   # on_missing_structure: stop      # stop | quarantine; what to do when a table or column to write is missing in ClickHouse (with dry_run binwave does not create it; a table may also be dropped later).
                                     #   stop: the service stops, nothing is lost; create it and restart, every change is still in the binlog.
-                                    #   quarantine: the table is set aside and the others go on, but the changes made until the structure exists
-                                    #   and the table is released are NOT in ClickHouse (only a resynchronization brings them back). Needs tables.on_replication_error: quarantine.
+                                    #   quarantine: the table is set aside and the others go on; it stays behind until binwave snapshot resync reads it
+                                    #   again, which needs dry_run off. Needs tables.on_replication_error: quarantine.
 
 observability:
   # listen: 127.0.0.1:9187          # /metrics /healthz /readyz /status; use 0.0.0.0:9187 inside Docker; no authentication

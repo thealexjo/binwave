@@ -93,7 +93,7 @@ const (
 // Control configures the channel an operator uses to talk to a running service.
 type Control struct {
 	// Socket is the path of the Unix socket the service listens on for the commands of
-	// `binwave replica`, `binwave snapshot` and `binwave tables`. The socket is private to the service's user.
+	// `binwave replica` and `binwave snapshot`. The socket is private to the service's user.
 	// The default is /run/binwave/binwave.sock, the RuntimeDirectory of binwave.service; without
 	// that directory the service runs with no channel.
 	Socket string `yaml:"socket"`
@@ -221,7 +221,7 @@ type ReplicationErrorPolicy string
 // Replication error policies.
 const (
 	// OnErrorQuarantine sets the table aside and goes on with the others (the default). The table
-	// stays behind the source until it is resynchronized and released.
+	// stays behind the source until it is resynchronized.
 	OnErrorQuarantine ReplicationErrorPolicy = "quarantine"
 	// OnErrorStop stops the service, as MySQL's own replication does on an error.
 	OnErrorStop ReplicationErrorPolicy = "stop"
@@ -322,8 +322,8 @@ type DDL struct {
 	// run by hand) or it was dropped after replication started. With stop, the default, the service
 	// stops and nothing is lost: the operator creates the table and restarts, and every change
 	// is still waiting in the binlog. With quarantine the table is set aside and the rest goes
-	// on, and the changes made until the table is created and released are NOT in ClickHouse.
-	// It only takes effect with tables.on_replication_error: quarantine.
+	// on: the table stays behind until binwave snapshot resync reads it again, which needs
+	// ddl.dry_run off. It only takes effect with tables.on_replication_error: quarantine.
 	OnMissingStructure MissingStructurePolicy `yaml:"on_missing_structure"`
 }
 

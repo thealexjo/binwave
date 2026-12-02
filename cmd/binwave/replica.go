@@ -56,7 +56,6 @@ type controlClient interface {
 	SnapshotRate(ctx context.Context, rowsPerSecond int) error
 	ChunkSize(ctx context.Context, rows int) error
 	Quarantined(ctx context.Context) ([]checkpoint.Quarantined, error)
-	Release(ctx context.Context, tables []string) (released, unknown []string, err error)
 	Resync(ctx context.Context, tables []string) ([]control.ResyncResult, error)
 }
 

@@ -362,7 +362,7 @@
     {
       "type": "stat",
       "title": "Quarantined tables",
-      "description": "Tables set aside because they cannot be replicated; each falls behind the source until it is resynchronized and released (binwave replica issues).",
+      "description": "Tables set aside because they cannot be replicated; each falls behind the source until it is resynchronized (binwave replica issues).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

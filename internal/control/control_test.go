@@ -42,18 +42,6 @@ func (f *fakeBackend) Quarantined(context.Context) ([]checkpoint.Quarantined, er
 	return f.entries, f.err
 }
 
-func (f *fakeBackend) Release(_ context.Context, tables []string) (released, unknown []string, err error) {
-	f.note("release")
-	for _, t := range tables {
-		if t == "shop.orders" {
-			released = append(released, t)
-		} else {
-			unknown = append(unknown, t)
-		}
-	}
-	return released, unknown, f.err
-}
-
 func (f *fakeBackend) SnapshotRate(_ context.Context, n int) error {
 	f.note(fmt.Sprintf("snapshot-rate %d", n))
 	return f.err
@@ -118,11 +106,7 @@ func TestCommandsReachTheBackend(t *testing.T) {
 	if err != nil || len(entries) != 1 || entries[0].Reason != "no key" {
 		t.Errorf("Quarantined() = %+v, %v", entries, err)
 	}
-	released, unknown, err := c.Release(ctx, []string{"shop.orders", "shop.nope"})
-	if err != nil || !reflect.DeepEqual(released, []string{"shop.orders"}) || !reflect.DeepEqual(unknown, []string{"shop.nope"}) {
-		t.Errorf("Release() = %v, %v, %v", released, unknown, err)
-	}
-	if want := []string{"pause", "resume skip=2 gtid=u:7", "release"}; !reflect.DeepEqual(b.calls, want) {
+	if want := []string{"pause", "resume skip=2 gtid=u:7"}; !reflect.DeepEqual(b.calls, want) {
 		t.Errorf("the backend saw %v, want %v", b.calls, want)
 	}
 }
@@ -221,26 +205,27 @@ func TestServeLeavesWhatIsNotASocketAlone(t *testing.T) {
 	}
 }
 
-func TestMalformedReleaseRequestIsRejected(t *testing.T) {
-	c, _ := serve(t, &fakeBackend{})
-	err := c.do(context.Background(), "POST", "/v1/tables/release", "not an object", nil)
-	if err == nil {
-		t.Error("a request that is not a release request was accepted")
-	}
-}
-
-func TestReleaseWithoutTheAcknowledgementIsRefused(t *testing.T) {
+// TestTheRemovedReleaseAnswersWhatToDoInstead: tables release of an earlier binwave, run against this
+// service, shows the refusal and the ways that are left, whatever it sends; nothing is released.
+func TestTheRemovedReleaseAnswersWhatToDoInstead(t *testing.T) {
 	b := &fakeBackend{}
 	c, _ := serve(t, b)
 
-	// A client that does not acknowledge the data gap, sending the request by hand.
-	err := c.do(context.Background(), "POST", "/v1/tables/release", releaseRequest{Tables: []string{"shop.orders"}}, nil)
+	for _, body := range []any{map[string]any{"tables": []string{"shop.orders"}, "accept_data_gap": true}, "not an object"} {
+		err := c.do(context.Background(), "POST", "/v1/tables/release", body, nil)
 
-	if err == nil || !strings.Contains(err.Error(), "--accept-data-gap") {
-		t.Errorf("error = %v, want the refusal that names the flag", err)
+		if err == nil {
+			t.Errorf("%v: no error, want the refusal", body)
+			continue
+		}
+		for _, want := range []string{"tables release was removed", "binwave tables resync", "tables.exclude", "binwave tables list", "--config"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("%v: error = %v, want it to name %q", body, err, want)
+			}
+		}
 	}
 	if len(b.calls) != 0 {
-		t.Errorf("the backend released tables (%v) although the gap was not acknowledged", b.calls)
+		t.Errorf("the backend saw %v, want nothing", b.calls)
 	}
 }
 

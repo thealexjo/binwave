@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -122,19 +124,19 @@ func TestTheHelpShowsOnlyTheNewForms(t *testing.T) {
 	for _, line := range strings.Split(list, "\n") {
 		names = append(names, strings.Fields(line)[0])
 	}
-	if want := []string{"run", "check", "replica", "snapshot", "tables", "version", "help"}; !slices.Equal(names, want) {
+	if want := []string{"run", "check", "replica", "snapshot", "version", "help"}; !slices.Equal(names, want) {
 		t.Errorf("commands = %v, want %v", names, want)
 	}
 
 	help := stdout.String()
-	for _, section := range []string{"replica", "snapshot", "tables"} {
+	for _, section := range []string{"replica", "snapshot"} {
 		var out, usage bytes.Buffer
 		runWith(context.Background(), []string{section}, &out, &usage, depsWith(nil, nil))
 		help += usage.String()
 	}
-	for _, old := range []string{"replication pause", "replication resume", "replication status", "snapshot-rate", "tables resync", "tables list", "(list)", "binwave replication", "pause|", "|resume"} {
+	for _, old := range []string{"replication pause", "replication resume", "replication status", "snapshot-rate", "tables resync", "tables list", "(list)", "binwave replication", "pause|", "|resume", "release", "accept-data-gap"} {
 		if strings.Contains(help, old) {
-			t.Errorf("the help shows the old form %q:\n%s", old, help)
+			t.Errorf("the help shows the old or removed form %q:\n%s", old, help)
 		}
 	}
 }
@@ -164,6 +166,12 @@ func TestTheDeploymentGuideSpellsTheCommandsOfTheReleaseItInstalls(t *testing.T)
 			t.Errorf("the guide installs %s: write %q, not the old %q", m[1], newText, oldText)
 		}
 	}
+	// tables release has no new form: the releases after lastReleaseOfTheOldForms do not have it.
+	for _, removed := range []string{"tables release", "release --accept-data-gap"} {
+		if !installsOld && bytes.Contains(guide, []byte(removed)) {
+			t.Errorf("the guide installs %s, which has no %q: tables release was removed", m[1], removed)
+		}
+	}
 }
 
 // compareVersions compares two versions of dot-separated numbers.
@@ -182,4 +190,81 @@ func compareVersions(a, b string) int {
 		}
 	}
 	return 0
+}
+
+// TestTheAnswerOfTheRemovedReleaseNamesOnlyCommandsOfTheOldCLI: only tables release of an earlier
+// binwave sends the request this answers, and its client shows the text as it is. So a command the
+// text names is one that CLI runs, and one this release runs too: an old form. The service does not
+// know the --config of the call, so the text says to give it.
+func TestTheAnswerOfTheRemovedReleaseNamesOnlyCommandsOfTheOldCLI(t *testing.T) {
+	text := control.ErrReleaseRemoved.Error()
+	var named []string
+	for _, m := range regexp.MustCompile(`binwave ([a-z]+) ([a-z][a-z-]*)`).FindAllStringSubmatch(text, -1) {
+		if _, old := oldForms[[2]string{m[1], m[2]}]; !old {
+			t.Errorf("the answer names %q, which the CLI of %s does not run: %s", m[0], lastReleaseOfTheOldForms, text)
+		}
+		named = append(named, m[1]+" "+m[2])
+	}
+	for _, want := range []string{"tables resync", "tables list"} {
+		if !slices.Contains(named, want) {
+			t.Errorf("the answer does not name binwave %s: %s", want, text)
+		}
+	}
+	if !strings.Contains(text, "--config") {
+		t.Errorf("the answer does not say to give the commands the --config of the call: %s", text)
+	}
+}
+
+// TestTheDocumentsOfTheReleaseNameOnlyItsCommands: the README, the reference and the files of deploy/
+// come with this release, so a command they name runs on it as it is: not an old form, which
+// warns, and not a section that is gone. docs/deployment.md spells the release it installs instead
+// (TestTheDeploymentGuideSpellsTheCommandsOfTheReleaseItInstalls).
+func TestTheDocumentsOfTheReleaseNameOnlyItsCommands(t *testing.T) {
+	current := map[string]map[string]bool{
+		"run": nil, "check": nil, "version": nil, "help": nil,
+		"replica": replicaSubcommands, "snapshot": snapshotSubcommands,
+	}
+	gone := map[string]bool{"tables": true, "replication": true}
+	everySub := map[string]bool{"release": true} // a subcommand of any form, old or new, and no other word
+	for old, next := range oldForms {
+		everySub[old[1]], everySub[next.form[1]] = true, true
+	}
+	for _, subs := range current {
+		for sub := range subs {
+			everySub[sub] = true
+		}
+	}
+
+	files := []string{"../../README.md", "../../Dockerfile"}
+	reference, err := filepath.Glob("../../docs/reference/*.md")
+	if err != nil || len(reference) == 0 {
+		t.Fatalf("no reference documents (%v)", err)
+	}
+	files = append(files, reference...)
+	if err := filepath.WalkDir("../../deploy", func(path string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			files = append(files, path)
+		}
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	command := regexp.MustCompile(`\bbinwave ([a-z][a-z-]*)(?: ([a-z][a-z-]*))?`)
+	for _, file := range files {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, line := range strings.Split(string(data), "\n") {
+			for _, m := range command.FindAllStringSubmatch(line, -1) {
+				subs, known := current[m[1]]
+				switch {
+				case gone[m[1]]:
+					t.Errorf("%s:%d names %q, a section this release does not run", file, i+1, m[0])
+				case known && subs != nil && everySub[m[2]] && !subs[m[2]]:
+					t.Errorf("%s:%d names %q, a command this release does not run", file, i+1, m[0])
+				}
+			}
+		}
+	}
 }

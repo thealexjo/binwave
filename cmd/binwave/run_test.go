@@ -21,7 +21,6 @@ import (
 	"github.com/thealexjo/binwave/internal/checkpoint"
 	"github.com/thealexjo/binwave/internal/config"
 	"github.com/thealexjo/binwave/internal/control"
-	"github.com/thealexjo/binwave/internal/engine"
 	failinfo "github.com/thealexjo/binwave/internal/failure"
 	"github.com/thealexjo/binwave/internal/observability"
 	"github.com/thealexjo/binwave/internal/snapshot"
@@ -183,6 +182,41 @@ func TestCheckConnectExitCodes(t *testing.T) {
 	}
 }
 
+// warnedConfig is valid, with a combination of settings the service warns about.
+const warnedConfig = validConfig + "ddl: {dry_run: true, on_missing_structure: quarantine}\n"
+
+// TestCheckAndRunSayWhatTheConfigurationLeaves: a warning of the configuration goes to stderr, apart
+// from the report and the printed configuration, and the run logs it with its code; neither fails.
+func TestCheckAndRunSayWhatTheConfigurationLeaves(t *testing.T) {
+	cfg := writeConfig(t, warnedConfig)
+	for _, args := range [][]string{{"check", "--config", cfg}, {"check", "--print", "--config", cfg}} {
+		var stdout, stderr bytes.Buffer
+		code := runWith(context.Background(), args, &stdout, &stderr, depsWith(nil, nil))
+		if code != exitOK {
+			t.Errorf("%v: exit code = %d", args, code)
+		}
+		assertContains(t, fmt.Sprint(args, " stderr"), stderr.String(), "warning: ddl.on_missing_structure: ")
+		assertContains(t, fmt.Sprint(args, " stderr"), stderr.String(), "snapshot resync")
+		if strings.Contains(stdout.String(), "warning") {
+			t.Errorf("%v: the warning is in stdout:\n%s", args, stdout.String())
+		}
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runWith(context.Background(), []string{"run", "--config", cfg}, &stdout, &stderr,
+		depsWith(nil, runnerFunc(func(context.Context, app.Hooks) error { return nil })))
+	if code != exitOK {
+		t.Errorf("run: exit code = %d", code)
+	}
+	assertContains(t, "run stderr", stderr.String(), "level=WARN msg=\"[CFG201] configuration warning\" code=CFG201 detail=\"ddl.on_missing_structure: ")
+
+	stderr.Reset()
+	runWith(context.Background(), []string{"check", "--config", writeConfig(t, validConfig)}, &stdout, &stderr, depsWith(nil, nil))
+	if strings.Contains(stderr.String(), "warning") {
+		t.Errorf("a configuration without a warning: stderr %q", stderr.String())
+	}
+}
+
 func TestCheckWithoutConnectDoesNotTouchTheDatabases(t *testing.T) {
 	deps := depsWith(nil, nil)
 	deps.newChecker = func(*config.Config, *slog.Logger) (checker, error) {
@@ -245,34 +279,12 @@ func TestRunFailsAtOnceWhenTheMetricsAddressIsTaken(t *testing.T) {
 
 // fakeAdmin is a tablesAdmin over a list in memory.
 type fakeAdmin struct {
-	entries  []checkpoint.Quarantined
-	err      error
-	forceArg bool
+	entries []checkpoint.Quarantined
+	err     error
 }
 
 func (f *fakeAdmin) Quarantined(context.Context) ([]checkpoint.Quarantined, error) {
 	return f.entries, f.err
-}
-
-func (f *fakeAdmin) Release(_ context.Context, tables []string, force bool) (released, unknown []string, err error) {
-	f.forceArg = force
-	if f.err != nil {
-		return nil, nil, f.err
-	}
-	for _, t := range tables {
-		found := false
-		for _, e := range f.entries {
-			if e.Table == t {
-				found = true
-			}
-		}
-		if found {
-			released = append(released, t)
-		} else {
-			unknown = append(unknown, t)
-		}
-	}
-	return released, unknown, nil
 }
 
 // tablesDeps runs the tables commands on the saved state of admin: no service answers on the socket.
@@ -282,73 +294,63 @@ func tablesDeps(admin *fakeAdmin) runDeps {
 	return deps
 }
 
-func TestTablesReleaseSaysWhatIsLostAndReportsUnknownTables(t *testing.T) {
-	admin := &fakeAdmin{entries: []checkpoint.Quarantined{{Table: "shop.orders"}}}
-	var stdout, stderr bytes.Buffer
-
-	code := runWith(context.Background(), []string{"tables", "release", "--accept-data-gap", "--config", writeConfig(t, validConfig), "shop.orders"}, &stdout, &stderr, tablesDeps(admin))
-
-	if code != exitOK {
-		t.Fatalf("exit code = %d\n%s", code, stderr.String())
-	}
-	assertContains(t, "stdout", stdout.String(), "released shop.orders")
-	assertContains(t, "stdout", stdout.String(), "not in ClickHouse")
-
-	stdout.Reset()
-	stderr.Reset()
-	code = runWith(context.Background(), []string{"tables", "release", "--accept-data-gap", "--config", writeConfig(t, validConfig), "shop.nope"}, &stdout, &stderr, tablesDeps(admin))
-	if code != exitError {
-		t.Errorf("a table that is not quarantined: exit code = %d, want %d", code, exitError)
-	}
-	assertContains(t, "stderr", stderr.String(), "shop.nope is not quarantined")
-}
-
-func TestTablesReleasePassesForceAndRefusesARunningService(t *testing.T) {
-	admin := &fakeAdmin{entries: []checkpoint.Quarantined{{Table: "shop.orders"}}}
-	var stdout, stderr bytes.Buffer
-	runWith(context.Background(), []string{"tables", "release", "--accept-data-gap", "--force", "--config", writeConfig(t, validConfig), "shop.orders"}, &stdout, &stderr, tablesDeps(admin))
-	if !admin.forceArg {
-		t.Error("--force was not passed on")
-	}
-
-	stderr.Reset()
-	running := &fakeAdmin{err: fmt.Errorf("%w: observability.listen answers", engine.ErrServiceRunning)}
-	code := runWith(context.Background(), []string{"tables", "release", "--accept-data-gap", "--config", writeConfig(t, validConfig), "shop.orders"}, &stdout, &stderr, tablesDeps(running))
-	if code != exitError {
-		t.Errorf("exit code = %d, want %d", code, exitError)
-	}
-	assertContains(t, "stderr", stderr.String(), "seems to be running")
-}
-
-func TestTablesReleaseWithoutTheAcknowledgementIsRefused(t *testing.T) {
-	admin := &fakeAdmin{entries: []checkpoint.Quarantined{{Table: "shop.orders"}}}
-	var stdout, stderr bytes.Buffer
-
-	code := runWith(context.Background(), []string{"tables", "release", "--config", writeConfig(t, validConfig), "shop.orders"}, &stdout, &stderr, tablesDeps(admin))
-
-	if code != exitUsage {
-		t.Errorf("exit code = %d, want %d", code, exitUsage)
-	}
-	assertContains(t, "stderr", stderr.String(), "--accept-data-gap")
-	assertContains(t, "stderr", stderr.String(), "stay missing in ClickHouse")
-	if len(admin.entries) != 1 || admin.forceArg {
-		t.Error("the command went on although the gap was not acknowledged")
-	}
-}
-
-func TestTablesUsageErrors(t *testing.T) {
+// TestTablesReleaseIsRemovedAndNamesWhatToDoInstead: a quarantined table does not go back to
+// replication without its history any more. The command fails as a wrong argument, touches nothing,
+// and names the ways that are left, each with the --config of the call.
+func TestTablesReleaseIsRemovedAndNamesWhatToDoInstead(t *testing.T) {
 	cfg := writeConfig(t, validConfig)
-	for name, args := range map[string][]string{
-		"no subcommand":          {"tables"},
-		"unknown subcommand":     {"tables", "drop", "--config", cfg},
-		"empty config":           {"tables", "release", "--accept-data-gap", "--config", "", "shop.orders"},
-		"release without tables": {"tables", "release", "--config", cfg},
-		"list with arguments":    {"tables", "list", "--config", cfg, "shop.orders"},
-		"issues with arguments":  {"replica", "issues", "--config", cfg, "shop.orders"},
+	again := " --config " + shellQuote(cfg)
+	for _, tt := range []struct {
+		args  []string
+		again string
+	}{
+		{[]string{"tables", "release", "--accept-data-gap", "--config", cfg, "shop.orders"}, again},
+		{[]string{"tables", "release", "--config", cfg, "--force", "shop.orders", "shop.items"}, again},
+		{[]string{"tables", "release", "--config=" + cfg}, again},
+		{[]string{"tables", "release", "--accept-data-gap", "shop.orders"}, ""},
+		{[]string{"tables", "release", "--no-such-flag", "shop.orders"}, ""},
+		{[]string{"tables", "release", "--no-such-flag", "-config", cfg, "shop.orders"}, again},
+		{[]string{"tables", "release", "--", "--config", cfg}, ""},
 	} {
+		f := &fakeControl{}
+		deps := controlDeps(f)
+		deps.newTables = func(*config.Config, *slog.Logger) (tablesAdmin, error) {
+			t.Errorf("%v: the saved state was opened", tt.args)
+			return &fakeAdmin{}, nil
+		}
 		var stdout, stderr bytes.Buffer
-		if code := runWith(context.Background(), args, &stdout, &stderr, tablesDeps(&fakeAdmin{})); code != exitUsage {
-			t.Errorf("%s: exit code = %d, want %d", name, code, exitUsage)
+
+		code := runWith(context.Background(), tt.args, &stdout, &stderr, deps)
+
+		if code != exitUsage {
+			t.Errorf("%v: exit code = %d, want %d", tt.args, code, exitUsage)
+		}
+		for _, want := range []string{
+			"binwave tables release was removed: a quarantined table does not go back to replication without its history",
+			"binwave snapshot resync" + tt.again + " <db.table>",
+			"tables.exclude",
+			"binwave replica start --skip-transactions 1" + tt.again,
+			"binwave replica start --gtid-next <gtid>" + tt.again,
+			"binwave replica issues" + tt.again + " lists",
+		} {
+			assertContains(t, fmt.Sprint(tt.args, " stderr"), stderr.String(), want)
+		}
+		if len(f.calls) != 0 || stdout.Len() != 0 {
+			t.Errorf("%v: calls %v, stdout %q, want nothing done", tt.args, f.calls, stdout.String())
+		}
+	}
+}
+
+// TestTablesWithoutACommandSaysWhereItsCommandsWent: the section is gone; its old forms still run.
+func TestTablesWithoutACommandSaysWhereItsCommandsWent(t *testing.T) {
+	for _, args := range [][]string{{"tables"}, {"tables", "drop"}, {"tables", "--help"}} {
+		var stdout, stderr bytes.Buffer
+		code := runWith(context.Background(), args, &stdout, &stderr, controlDeps(&fakeControl{}))
+		if code != exitUsage {
+			t.Errorf("%v: exit code = %d, want %d", args, code, exitUsage)
+		}
+		for _, want := range []string{`"binwave tables list" is "binwave replica issues"`, `"binwave tables resync" is "binwave snapshot resync"`, "binwave tables release was removed"} {
+			assertContains(t, fmt.Sprint(args, " stderr"), stderr.String(), want)
 		}
 	}
 }
@@ -392,11 +394,6 @@ func (f *fakeControl) Quarantined(context.Context) ([]checkpoint.Quarantined, er
 		return nil, f.quarantinedErr
 	}
 	return f.entries, f.err
-}
-
-func (f *fakeControl) Release(_ context.Context, tables []string) (released, unknown []string, err error) {
-	f.calls = append(f.calls, "release "+strings.Join(tables, " "))
-	return tables, nil, f.err
 }
 
 func (f *fakeControl) Resync(_ context.Context, tables []string) ([]control.ResyncResult, error) {
@@ -512,7 +509,6 @@ func TestTheControlCommandsNeedOnlyTheSocket(t *testing.T) {
 		for _, args := range [][]string{
 			{"replica", "status", "--config", cfg},
 			{"replica", "issues", "--config", cfg},
-			{"tables", "release", "--accept-data-gap", "--config", cfg, "shop.orders"},
 			{"snapshot", "resync", "--config", cfg, "shop.orders"},
 		} {
 			f := &fakeControl{status: observability.Status{State: observability.StateReady}}
@@ -981,14 +977,6 @@ func TestFlagsAfterThePositionalArgumentsApplyToTheCommand(t *testing.T) {
 		code := runWith(context.Background(), []string{"snapshot", "resync", "shop.orders", "--config", cfg}, &stdout, &stderr, controlDeps(f))
 		if code != exitOK || strings.Count(stdout.String(), "resync begun") != 1 || f.socket != "/tmp/binwave-test.sock" {
 			t.Errorf("exit %d, socket %q\nstdout: %s\nstderr: %s", code, f.socket, stdout.String(), stderr.String())
-		}
-	})
-	t.Run("tables release", func(t *testing.T) {
-		admin := &fakeAdmin{entries: []checkpoint.Quarantined{{Table: "shop.orders"}}}
-		var stdout, stderr bytes.Buffer
-		code := runWith(context.Background(), []string{"tables", "release", "shop.orders", "--accept-data-gap", "--config", cfg}, &stdout, &stderr, tablesDeps(admin))
-		if code != exitOK || !strings.Contains(stdout.String(), "released shop.orders") || strings.Contains(stdout.String()+stderr.String(), "--config") {
-			t.Errorf("exit %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
 		}
 	})
 	t.Run("snapshot rate", func(t *testing.T) {

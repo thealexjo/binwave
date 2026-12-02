@@ -2,81 +2,54 @@ package main
 
 import (
 	"context"
-	"errors"
-	"flag"
 	"fmt"
 	"io"
-
-	"github.com/thealexjo/binwave/internal/control"
+	"strings"
 )
 
-const tablesUsage = `Usage: binwave tables release --accept-data-gap [--config FILE] [--force] <db.table>...
-
-  --config defaults to /etc/binwave/config.yaml.
-
-  release --accept-data-gap <db.table>...
-                           Replicate the tables again from now on. The changes made while a table was
-                           quarantined are NOT in ClickHouse: releasing does not bring them, and the
-                           flag says you know. Fix the cause of the quarantine first.
-
-With a running service the command goes through its control socket: control.socket of the
-configuration, /run/binwave/binwave.sock by default; nothing else of the configuration is read, so
-the secrets the service is started with are not needed. Without one, it works on the saved state,
-with the whole configuration and its secrets, and refuses while something answers on
-observability.listen, because a service would save its own state over the change (--force skips
-that check). "binwave replica issues" lists the quarantined tables.
-`
-
-// runTables implements `binwave tables`.
-func runTables(ctx context.Context, args []string, stdout, stderr io.Writer, deps runDeps) int {
-	if len(args) == 0 || args[0] != "release" {
-		fmt.Fprint(stderr, tablesUsage)
+// runTables answers `binwave tables`: the section is gone. Its list and resync run through the old
+// forms (deprecated.go); release was removed, as a quarantined table does not go back to replication
+// without its history.
+func runTables(_ context.Context, args []string, _, stderr io.Writer, _ runDeps) int {
+	if len(args) > 0 && args[0] == "release" {
+		fmt.Fprint(stderr, releaseRemoved(args[1:]))
 		return exitUsage
 	}
-	name := "binwave tables release"
+	fmt.Fprint(stderr, `"binwave tables" is gone: "binwave tables list" is "binwave replica issues", `+
+		`"binwave tables resync" is "binwave snapshot resync".`+"\n"+releaseRemoved(nil))
+	return exitUsage
+}
 
-	var force, acceptGap bool
-	fs, configPath, positional, code := parseControlFlags(name, args[1:], stderr, func(fs *flag.FlagSet) {
-		fs.BoolVar(&force, "force", false, "release even if the service seems to be running")
-		fs.BoolVar(&acceptGap, "accept-data-gap", false, "acknowledge that the changes made while the tables were quarantined stay missing in ClickHouse")
-	})
-	if fs == nil {
-		return code
+// releaseRemoved says what is left in place of `binwave tables release`, with the --config of its
+// arguments in the commands it names. The arguments are read only for that: nothing is done.
+func releaseRemoved(args []string) string {
+	again := ""
+	if path := configArg(args); path != "" && path != defaultConfigPath {
+		again = " --config " + shellQuote(path)
 	}
-	if len(positional) == 0 {
-		fmt.Fprintf(stderr, "%s: name the tables, as database.table\n", name)
-		return exitUsage
-	}
-	if !acceptGap {
-		fmt.Fprintln(stderr, name+": releasing a table does not bring back the changes made while it was quarantined; "+
-			"they stay missing in ClickHouse until the table is resynchronized. Fix the cause of the quarantine, then repeat the command with --accept-data-gap")
-		return exitUsage
-	}
-	c, code := dialControl(name, configPath, stderr, deps)
-	if c == nil {
-		return code
-	}
+	return "binwave tables release was removed: a quarantined table does not go back to replication without its history. Instead:\n" +
+		"  binwave snapshot resync" + again + " <db.table>\n" +
+		"      once the cause is fixed, reads the table again with its history and takes it out of quarantine\n" +
+		"      (the service must be running, with ddl.dry_run off)\n" +
+		"  tables.exclude in the configuration\n" +
+		"      stops replicating the table, from the restart of the service on\n" +
+		"  binwave replica start --skip-transactions 1" + again + "\n" +
+		"  binwave replica start --gtid-next <gtid>" + again + "\n" +
+		"      after replication failed on a transaction, skip it\n" +
+		"binwave replica issues" + again + " lists the quarantined tables and what to do about each.\n"
+}
 
-	released, unknown, err := c.Release(ctx, positional)
-	if errors.Is(err, control.ErrNotRunning) {
-		admin, code := openSavedState(name, configPath, err, stderr, deps)
-		if admin == nil {
-			return code
+// configArg finds the value of --config in args, whatever other flags are there.
+func configArg(args []string) string {
+	var path string
+	for i := 0; i < len(args) && args[i] != "--"; i++ {
+		name := strings.TrimPrefix(strings.TrimPrefix(args[i], "-"), "-")
+		if v, ok := strings.CutPrefix(name, "config="); ok && name != args[i] {
+			path = v
+		} else if name == "config" && name != args[i] && i+1 < len(args) {
+			path = args[i+1]
+			i++
 		}
-		released, unknown, err = admin.Release(ctx, positional, force)
 	}
-	if err != nil {
-		fmt.Fprintf(stderr, "%s: %v\n", name, err)
-		return exitError
-	}
-	for _, name := range released {
-		fmt.Fprintf(stdout, "released %s: its changes after this moment are replicated. Its changes made while it was quarantined are not in ClickHouse.\n", name)
-	}
-	for _, name := range unknown {
-		fmt.Fprintf(stderr, "%s is not quarantined\n", name)
-	}
-	if len(unknown) > 0 {
-		return exitError
-	}
-	return exitOK
+	return path
 }

@@ -19,7 +19,7 @@ import (
 // A table that cannot be replicated is set aside instead of stopping the service: quarantine.
 // What the pipeline does for a quarantined table is nothing: its row changes are read and
 // dropped, so the position moves on and the other tables are unaffected. The table falls behind
-// the source until an operator resynchronizes it and releases it. Every entry is loud (a log
+// the source until it is resynchronized, which takes it out. Every entry is loud (a log
 // line, a metric, /status) and saved with the position, so a restart keeps it.
 //
 // tables.on_replication_error: stop restores the strict behaviour: the problem stops the service.
@@ -29,8 +29,8 @@ import (
 //
 // A released table stays in the set with a fence (Until) until the stream has passed it: the
 // changes of the table up to the fence are still dropped, and the first transaction beyond it is
-// replicated. That is what "replicated again from now on" means, without replaying the time
-// before the cause was fixed.
+// replicated, without replaying the time before the cause was fixed. Tables are no longer released;
+// the saved state of an earlier binwave, whose tables release set the fence, may still hold one.
 type quarantineSet struct {
 	mu      sync.Mutex
 	entries map[string]checkpoint.Quarantined
@@ -160,21 +160,6 @@ func (q *quarantineSet) move(from, to string, keep bool) bool {
 		q.entries[to] = e
 		delete(q.fences, to)
 	}
-	return true
-}
-
-// release fences a quarantined table: its changes up to the fence stay dropped. It reports
-// whether the table was quarantined.
-func (q *quarantineSet) release(table, fence string) bool {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	e, ok := q.entries[table]
-	if !ok || e.Released() {
-		return false
-	}
-	e.Until = fence
-	q.entries[table] = e
-	delete(q.fences, table)
 	return true
 }
 
@@ -380,27 +365,6 @@ func (p *Pipeline) Quarantined() []checkpoint.Quarantined {
 	return list
 }
 
-// Release takes tables out of quarantine. Their changes are replicated again from the first
-// transaction that is not in fence, the source's GTID set at the moment of the release; the
-// changes made before it stay missing in ClickHouse and are not replayed. unknown are the tables
-// that were not quarantined. Safe to call from any goroutine; a running pipeline saves the change
-// with its next position, an idle one needs SaveQuarantine.
-func (p *Pipeline) Release(tables []string, fence string) (released, unknown []string) {
-	for _, t := range tables {
-		if p.q.release(t, fence) {
-			released = append(released, t)
-			p.log.Info("table released, changes during quarantine lost", "table", t, "fence", fence)
-		} else {
-			unknown = append(unknown, t)
-		}
-	}
-	if len(released) > 0 {
-		p.d.Observer.QuarantineChanged(p.q.active())
-		p.qChanged.Store(true)
-	}
-	return released, unknown
-}
-
 // Prepare settles where replication starts from, and loads the quarantine list, before the
 // stream is read. On the first run the configured start point ("now") is decided and saved here,
 // so a service that starts paused starts from the moment it was started, not from the moment it
@@ -411,24 +375,4 @@ func (p *Pipeline) Prepare(ctx context.Context) error {
 		return err
 	}
 	return p.loadQuarantine(pos)
-}
-
-// SaveQuarantine writes the quarantine list to the saved state while the pipeline is not running,
-// keeping the saved position as it is.
-func (p *Pipeline) SaveQuarantine(ctx context.Context) error {
-	pos, found, err := p.d.Store.Load(ctx)
-	if err != nil {
-		return fmt.Errorf("load position: %w", err)
-	}
-	if !found {
-		return nil // nothing has been saved yet; the list is saved with the first position
-	}
-	// Cleared before the list is taken: a table set aside meanwhile sets it again, for the next save.
-	p.qChanged.Store(false)
-	pos.Quarantine = p.q.encode()
-	if err := p.d.Store.Save(ctx, pos); err != nil {
-		p.qChanged.Store(true)
-		return fmt.Errorf("save the quarantine list: %w", err)
-	}
-	return nil
 }

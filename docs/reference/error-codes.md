@@ -48,7 +48,7 @@ They lead to a quarantine (`tables.on_replication_error: quarantine`, the defaul
 | `TBL103` | `order_by` does not include a PK column | no | fix `order_by` |
 | `TBL104` | `order_by` names a column that does not exist | no | fix `order_by` |
 | `TBL105` | PK on a column prefix — reading cannot continue from where it stopped | no | not supported for chunking; exclude the table or change the key in the source |
-| `TBL106` | the PK cannot be read in chunks during a resync or initial load: no PK, PK on a prefix, or a type that does not compare exactly (`FLOAT`, `DOUBLE`, `ENUM`, `SET`, `BIT`, `JSON`, `GEOMETRY`). Unlike `TBL101`, it does not take `order_by` into account | no | `binwave tables release --accept-data-gap` if the history is not needed; otherwise a key that allows chunking is needed |
+| `TBL106` | the PK cannot be read in chunks during a resync or initial load: no PK, PK on a prefix, or a type that does not compare exactly (`FLOAT`, `DOUBLE`, `ENUM`, `SET`, `BIT`, `JSON`, `GEOMETRY`). Unlike `TBL101`, it does not take `order_by` into account | no | a key in the source that allows chunking, then `binwave snapshot resync`; or stop replicating the table (`tables.exclude`) |
 | `TBL201` | a column name matches a service column (`_version` and the like) | no | rename the column in the source or exclude it (`exclude_columns`) |
 | `TBL202` | the ClickHouse client cannot insert the column name (a comma, backtick or double quote at the edge) | no | exclude the column |
 | `TBL203` | `overrides` names a column that does not exist | — (configuration error) | fix the config |
@@ -83,7 +83,7 @@ The process is alive, `binwave replica status` shows the GTID and the reason, `r
 |---|---|---|
 | `REPL101` | ClickHouse rejected the write with an unresolvable conflict | look at `replica status`; most often a `resync` is needed |
 | `REPL102` | the table schema has diverged from what is in ClickHouse now | fix the structure in ClickHouse manually or wait for it to be resolved through DDL |
-| `REPL103` | a batch of rows was rejected for a reason in the table itself (missing column or table) | create the missing structure, then `replica start` |
+| `REPL103` | a batch of rows was rejected for a reason in the table itself (missing column or table) | create the missing structure, then `replica start`; a table quarantined for it (`ddl.on_missing_structure: quarantine`) comes back by `binwave snapshot resync`, with `ddl.dry_run` off |
 
 ## `SYNC` — resync / initial load mechanics
 
@@ -102,12 +102,12 @@ The process is alive, `binwave replica status` shows the GTID and the reason, `r
 
 | Code | Reason | What to do |
 |---|---|---|
-| `CTL101` | the control channel (`control.socket`) went down | `binwave tables` works with the saved state directly until the channel is back up; `binwave replica` and `binwave snapshot` need the channel |
+| `CTL101` | the control channel (`control.socket`) went down | `binwave replica issues` reads the quarantined tables from the saved state while nothing answers on the socket; `binwave replica status`, `start`, `stop` and `binwave snapshot` need the channel, as the running service does what they ask (a resync too): restart the service to bring it back |
 | `CTL201` | a transaction was skipped by an operator command (`--skip-transactions`/`--gtid-next`) | informational — this was intended |
 
 ## `CFG` — configuration
 
-Loading (`CFG0xx`) happens before any attempt to understand the contents; validation (`CFG1xx`) is the semantic checks of an already parsed config. The validation codes are broad on purpose: `field` in the log names the exact field, the code is only the kind of problem, so a new setting almost never needs a new code.
+Loading (`CFG0xx`) happens before any attempt to understand the contents; validation (`CFG1xx`) is the semantic checks of an already parsed config; warnings (`CFG2xx`) do not stop the start. The validation codes are broad on purpose: `field` in the log names the exact field, the code is only the kind of problem, so a new setting almost never needs a new code.
 
 | Code | Reason |
 |---|---|
@@ -126,3 +126,4 @@ Loading (`CFG0xx`) happens before any attempt to understand the contents; valida
 | `CFG108` | the settings are mutually exclusive |
 | `CFG109` | inconsistent combination of related fields |
 | `CFG110` | the setting is not supported yet |
+| `CFG201` | a warning, not an error: a valid combination of settings leaves something to know, and the service starts. `ddl.on_missing_structure: quarantine` with `ddl.dry_run`: a table set aside for a missing table or column comes back only by `binwave snapshot resync`, which needs `ddl.dry_run` off; `on_missing_structure: stop` loses nothing |

@@ -110,7 +110,7 @@ const (
 	CTL201 Code = "CTL201" // a transaction was skipped on the operator's request (--skip-transactions, --gtid-next)
 )
 
-// CFG — the configuration file: loading (CFG0xx) and semantic validation (CFG1xx). Validation
+// CFG — the configuration file: loading (CFG0xx), semantic validation (CFG1xx) and warnings (CFG2xx). Validation
 // codes are wide on purpose (CFG101 "required field missing" covers every field), so a new
 // setting almost never needs a new code: docs/reference/error-codes.md explains each one and the
 // `field` attribute of the log line names exactly which setting is the problem.
@@ -131,6 +131,8 @@ const (
 	CFG108 Code = "CFG108" // two settings are mutually exclusive
 	CFG109 Code = "CFG109" // related fields are set to an inconsistent combination
 	CFG110 Code = "CFG110" // the setting is not supported yet
+
+	CFG201 Code = "CFG201" // a valid combination of settings leaves something to know (a warning; the service starts)
 )
 
 // All lists every code, for TestEveryCodeIsDocumented to check against docs/reference/error-codes.md.
@@ -145,4 +147,5 @@ var All = []Code{
 	CTL101, CTL201,
 	CFG001, CFG002, CFG003, CFG004, CFG005,
 	CFG101, CFG102, CFG103, CFG104, CFG105, CFG106, CFG107, CFG108, CFG109, CFG110,
+	CFG201,
 }

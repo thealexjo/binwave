@@ -105,15 +105,6 @@ func (c Client) Quarantined(ctx context.Context) ([]checkpoint.Quarantined, erro
 	return entries, err
 }
 
-// Release takes tables out of quarantine. The caller has acknowledged the data gap.
-func (c Client) Release(ctx context.Context, tables []string) (released, unknown []string, err error) {
-	var resp releaseResponse
-	if err := c.do(ctx, http.MethodPost, "/v1/tables/release", releaseRequest{Tables: tables, AcceptDataGap: true}, &resp); err != nil {
-		return nil, nil, err
-	}
-	return resp.Released, resp.Unknown, nil
-}
-
 // Resync asks the service to read tables again from the source. It returns when each resync has begun,
 // or with the reason it could not.
 func (c Client) Resync(ctx context.Context, tables []string) ([]ResyncResult, error) {

@@ -405,8 +405,8 @@ func TestEnsureDDLModes(t *testing.T) {
 
 	for _, mode := range []config.DDLMode{config.DDLAdditive, config.DDLFull} {
 		err := sink.Ensure(ctx, tbl, chsink.DDL{Mode: mode, DryRun: true})
-		if err == nil || !strings.Contains(err.Error(), "dry_run") || !chsink.IsMissingTable(err) {
-			t.Fatalf("dry run (%s), missing table: Ensure() = %v, want a missing-table error that names ddl.dry_run", mode, err)
+		if err == nil || !strings.Contains(err.Error(), "dry_run") || !strings.Contains(err.Error(), "snapshot resync") || !chsink.IsMissingTable(err) {
+			t.Fatalf("dry run (%s), missing table: Ensure() = %v, want a missing-table error that names ddl.dry_run and the way back", mode, err)
 		}
 	}
 	if tableExists() {

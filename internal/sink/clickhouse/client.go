@@ -162,7 +162,7 @@ func (c *Client) Ensure(ctx context.Context, t *Table, ddl DDL) error {
 			return &TableError{Table: t.Source.FullName(), Missing: true, Err: fmt.Errorf(
 				"clickhouse table %s does not exist and ddl.dry_run is set, so binwave did not create it (the statements are in the log); "+
 					"a dry run cannot replicate a table that does not exist yet. "+
-					"ddl.on_missing_structure: quarantine would set the table aside and go on, at the price of the changes made meanwhile", t.FullName())}
+					dryRunQuarantine, t.FullName())}
 		}
 		err := c.conn.Exec(ctx, createTable)
 		if isUnknownDatabase(err) {

@@ -1,8 +1,8 @@
 // Package control is the channel an operator uses to talk to a running service: stop and
-// start replication, ask for the status, list and release quarantined tables, resync them. It is
+// start replication, ask for the status, list quarantined tables, resync them. It is
 // HTTP with JSON over a Unix socket that only the service's user can use, so nothing is exposed to
-// the network and no authentication is needed. The commands of `binwave replica`,
-// `binwave snapshot` and `binwave tables` are its client.
+// the network and no authentication is needed. The commands of `binwave replica` and
+// `binwave snapshot` are its client.
 package control
 
 import (
@@ -28,8 +28,6 @@ type Backend interface {
 	Status() (observability.Status, error)
 	// Quarantined lists the tables that are set aside.
 	Quarantined(ctx context.Context) ([]checkpoint.Quarantined, error)
-	// Release takes tables out of quarantine. unknown are those that were not in it.
-	Release(ctx context.Context, tables []string) (released, unknown []string, err error)
 	// Resync reads tables again from the source and replaces their ClickHouse tables with the copy.
 	// It returns when each resync has begun, not when it has ended; `status` shows how it goes.
 	Resync(ctx context.Context, tables []string) (results []ResyncResult, err error)
@@ -82,22 +80,13 @@ type ResumeRequest struct {
 // Skips reports whether the request drops anything.
 func (r ResumeRequest) Skips() bool { return r.SkipTransactions > 0 || r.GTIDNext != "" }
 
-// releaseRequest and releaseResponse are the body of POST /v1/tables/release.
-type releaseRequest struct {
-	Tables []string `json:"tables"`
-	// AcceptDataGap says the caller knows that the changes made while the tables were
-	// quarantined are missing in ClickHouse and are not brought back by releasing them.
-	AcceptDataGap bool `json:"accept_data_gap"`
-}
-
-// ErrDataGapNotAccepted is answered to a release that does not acknowledge the data gap.
-var ErrDataGapNotAccepted = errors.New("releasing a table does not bring back the changes made while it was quarantined; " +
-	"they stay missing in ClickHouse. Acknowledge it with --accept-data-gap")
-
-type releaseResponse struct {
-	Released []string `json:"released"`
-	Unknown  []string `json:"unknown"`
-}
+// ErrReleaseRemoved answers POST /v1/tables/release, which only tables release of 0.1.x sends. Its
+// client shows the text as it is, so the commands named are forms that both it and this release run;
+// the request does not carry the --config of the call, so the text asks for it.
+var ErrReleaseRemoved = errors.New("tables release was removed: a quarantined table does not go back to replication without its history. " +
+	"Once the cause is fixed, `binwave tables resync <db.table>` reads it again with its history (with ddl.dry_run off); " +
+	"tables.exclude in the configuration stops replicating it; `binwave tables list` lists the quarantined tables. " +
+	"Give both the --config of this command")
 
 // errorBody is what a failed request answers.
 type errorBody struct {

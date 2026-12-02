@@ -25,10 +25,11 @@ type Quarantined struct {
 	// Recoverable reports whether the reason is one a resync fixes on its own: what
 	// tables.autoresync (off by default) acts on. Set once, when the table was quarantined.
 	Recoverable bool `json:"recoverable,omitempty"`
-	// Until is set for a table that was released: its changes are replicated again from the
-	// first transaction that is not in this GTID set, the source's position when it was
-	// released. Changes up to it stay dropped, so a table is never replayed with the structure
-	// or the data of a time before its cause was fixed. Empty while the table is quarantined.
+	// Until is set for a table that tables release of an earlier binwave released: its changes
+	// are replicated again from the first transaction that is not in this GTID set, the source's
+	// position when it was released. Changes up to it stay dropped, so a table is never replayed
+	// with the structure or the data of a time before its cause was fixed. Empty while the table is
+	// quarantined.
 	Until string `json:"until,omitempty"`
 }
 

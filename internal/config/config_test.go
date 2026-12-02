@@ -506,3 +506,31 @@ func TestTheControlSocketIsReadWithoutTheSecrets(t *testing.T) {
 	_, err = ParseControlSocket([]byte("control: [\n"), env)
 	assertProblem(t, err, "parse config")
 }
+
+// TestWarningsNameWhatAValidCombinationOfSettingsLeaves: such a configuration is valid and starts; the
+// service says at start, and check says, what it leaves the operator.
+func TestWarningsNameWhatAValidCombinationOfSettingsLeaves(t *testing.T) {
+	stop := strings.Replace(minimal, `tables: {include: ["shop.*"]}`, `tables: {include: ["shop.*"], on_replication_error: stop}`, 1)
+	for _, tt := range []struct {
+		name, yaml string
+		want       bool
+	}{
+		{"dry run, a missing structure quarantines", minimal + "ddl: {dry_run: true, on_missing_structure: quarantine}\n", true},
+		{"dry run, a missing structure stops", minimal + "ddl: {dry_run: true}\n", false},
+		{"no dry run", minimal + "ddl: {on_missing_structure: quarantine}\n", false},
+		{"nothing is quarantined", stop + "ddl: {dry_run: true, on_missing_structure: quarantine}\n", false},
+		{"defaults", minimal, false},
+	} {
+		got := mustParse(t, tt.yaml, nil).Warnings()
+
+		if !tt.want {
+			if len(got) != 0 {
+				t.Errorf("%s: Warnings() = %q, want none", tt.name, got)
+			}
+			continue
+		}
+		if len(got) != 1 || !strings.Contains(got[0], "ddl.dry_run") || !strings.Contains(got[0], "snapshot resync") {
+			t.Errorf("%s: Warnings() = %q, want one that names dry_run and the way back", tt.name, got)
+		}
+	}
+}

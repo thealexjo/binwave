@@ -42,7 +42,6 @@ Commands:
   check     Validate a configuration file; with --connect, also check both databases
   replica   Show, start or stop the replication of a running service, or what needs a person (issues)
   snapshot  Read tables again from the source (resync), or tune the reads while they run (rate, chunk-size)
-  tables    Release quarantined tables (release <table>...)
   version   Print build information
   help      Show this help
 
@@ -185,6 +184,9 @@ func runCheck(ctx context.Context, args []string, stdout, stderr io.Writer, deps
 		return exitConfig
 	}
 
+	for _, w := range cfg.Warnings() {
+		fmt.Fprintf(stderr, "warning: %s\n", w)
+	}
 	if *printConfig {
 		out, err := cfg.RedactedYAML()
 		if err != nil {

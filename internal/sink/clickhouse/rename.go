@@ -63,7 +63,7 @@ func (c *Client) RenameTable(ctx context.Context, req RenameRequest) error {
 		c.log.Info("dry run: statement not executed", "statement", stmt)
 		return &TableError{Table: req.Source, Missing: true, Err: fmt.Errorf(
 			"clickhouse table %s is not renamed to %s and ddl.dry_run is set, so binwave did not apply it (the statement is in the log); "+
-				"ddl.on_missing_structure: quarantine would set the table aside and go on, at the price of the changes made meanwhile", fromName, toName)}
+				dryRunQuarantine, fromName, toName)}
 	}
 	if err := c.conn.Exec(ctx, stmt); err != nil {
 		err = fmt.Errorf("apply the rename %q: %w", stmt, err)

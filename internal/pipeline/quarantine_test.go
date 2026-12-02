@@ -320,38 +320,37 @@ func TestBuffersOfAQuarantinedTableAreDropped(t *testing.T) {
 	}
 }
 
-func TestReleaseFencesATableAndItsLaterChangesAreReplicated(t *testing.T) {
+// savedWithReleased is a saved state with the entries quarantined, those with an Until released with
+// that fence by tables release of an earlier binwave: the command is gone, the state it saved is not.
+func savedWithReleased(h *harness, entries ...checkpoint.Quarantined) {
+	h.store.pos, h.store.found = checkpoint.Position{Tables: "{}", GTIDSet: fence(0), Quarantine: checkpoint.EncodeQuarantine(entries)}, true
+}
+
+// TestATableReleasedEarlierIsReplicatedAfterItsFence: the changes up to the fence stay dropped, the
+// later ones are replicated, and a table that was not released stays quarantined.
+func TestATableReleasedEarlierIsReplicatedAfterItsFence(t *testing.T) {
 	h := newHarness(t)
 	obs := &fakeObserver{}
 	h.obs = obs
 	items, other := itemsTable(), otherTable()
-	p := h.pipeline(t)
-	p.Quarantine("shop.items", errcode.TBL101, "no key")
-	p.Quarantine("shop.other", errcode.TBL101, "no key")
-
 	// Released with a fence at u:1-2: the changes of transactions 1 and 2 stay dropped.
-	released, unknown := p.Release([]string{"shop.items", "shop.nope"}, fence(2))
-
-	if !reflect.DeepEqual(released, []string{"shop.items"}) || !reflect.DeepEqual(unknown, []string{"shop.nope"}) {
-		t.Errorf("released %v, unknown %v", released, unknown)
-	}
-	if obs.quarantined != 1 {
-		t.Errorf("the observer was told of %d quarantined tables, want 1: a released table is not quarantined", obs.quarantined)
-	}
-	if again, unknown := p.Release([]string{"shop.items"}, fence(9)); len(again) != 0 || len(unknown) != 1 {
-		t.Errorf("a table that is already released was released again: %v %v", again, unknown)
-	}
-
+	savedWithReleased(h,
+		checkpoint.Quarantined{Table: "shop.items", Code: "TBL101", Reason: "no key", Until: fence(2)},
+		checkpoint.Quarantined{Table: "shop.other", Code: "TBL101", Reason: "no key"})
 	h.source.script = []scriptedTx{
 		uuidTx(1, insertRows(items, 1, "before the fix")),
 		uuidTx(2, insertRows(items, 2, "also before")),
 		uuidTx(3, insertRows(items, 3, "after the release"), insertRows(other, 3, "quarantined still")),
 		uuidTx(4, insertRows(items, 4, "and later")),
 	}
-	if err := h.runPipeline(t, p); err != nil {
+
+	if err := h.run(t); err != nil {
 		t.Fatal(err)
 	}
 
+	if obs.quarantined != 1 {
+		t.Errorf("the observer was told of %d quarantined tables, want 1: a released table is not quarantined", obs.quarantined)
+	}
 	got := h.sink.liveRows("shop.items")
 	if len(got) != 2 {
 		t.Errorf("the released table holds %d rows, want the two after the fence: %v", len(got), got)
@@ -370,11 +369,9 @@ func TestReleaseFencesATableAndItsLaterChangesAreReplicated(t *testing.T) {
 func TestFenceIsSavedAndSurvivesARestart(t *testing.T) {
 	h := newHarness(t)
 	items := itemsTable()
-	p := h.pipeline(t)
-	p.Quarantine("shop.items", errcode.TBL101, "no key")
-	p.Release([]string{"shop.items"}, fence(5))
+	savedWithReleased(h, checkpoint.Quarantined{Table: "shop.items", Code: "TBL101", Reason: "no key", Until: fence(5)})
 	h.source.script = []scriptedTx{uuidTx(1, insertRows(items, 1, "before"))}
-	if err := h.runPipeline(t, p); err != nil {
+	if err := h.run(t); err != nil {
 		t.Fatal(err)
 	}
 	entries, _ := checkpoint.DecodeQuarantine(h.store.current().Quarantine)
@@ -400,9 +397,11 @@ func TestFenceIsSavedAndSurvivesARestart(t *testing.T) {
 
 func TestReleasedTableThatFailsAgainIsQuarantinedAgain(t *testing.T) {
 	h := newHarness(t)
+	savedWithReleased(h, checkpoint.Quarantined{Table: "shop.items", Code: "TBL101", Reason: "first", Until: fence(5)})
 	p := h.pipeline(t)
-	p.Quarantine("shop.items", errcode.TBL101, "first")
-	p.Release([]string{"shop.items"}, fence(5))
+	if err := p.Prepare(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 
 	if !p.Quarantine("shop.items", errcode.TBL101, "second failure") {
 		t.Fatal("Quarantine() reported failure")
@@ -416,12 +415,10 @@ func TestReleasedTableThatFailsAgainIsQuarantinedAgain(t *testing.T) {
 
 func TestDamagedFenceStopsTheServiceInsteadOfGuessing(t *testing.T) {
 	h := newHarness(t)
-	p := h.pipeline(t)
-	p.Quarantine("shop.items", errcode.TBL101, "x")
-	p.Release([]string{"shop.items"}, "not a gtid set")
+	savedWithReleased(h, checkpoint.Quarantined{Table: "shop.items", Code: "TBL101", Reason: "x", Until: "not a gtid set"})
 	h.source.script = []scriptedTx{uuidTx(1, insertRows(itemsTable(), 1, "a"))}
 
-	err := h.runPipeline(t, p)
+	err := h.run(t)
 
 	if err == nil || !strings.Contains(err.Error(), "fence") {
 		t.Errorf("Run() = %v, want an error about the damaged fence: skipping or replicating on a guess could lose or duplicate data", err)
@@ -507,28 +504,22 @@ func TestPrepareFixesTheStartPointBeforeThePauseEnds(t *testing.T) {
 	}
 }
 
-func TestIdleQuarantineListCanBeLoadedChangedAndSaved(t *testing.T) {
+// TestTheSavedQuarantineIsListedBeforeTheFirstRun: Prepare loads it, which is when the control
+// channel begins to answer.
+func TestTheSavedQuarantineIsListedBeforeTheFirstRun(t *testing.T) {
 	h := newHarness(t)
 	h.store.pos = checkpoint.Position{Tables: "{}", GTIDSet: "u:1-7", Version: 70, Quarantine: checkpoint.EncodeQuarantine([]checkpoint.Quarantined{{Table: "shop.items", Reason: "r"}})}
 	h.store.found = true
 	p := h.pipeline(t)
-	ctx := t.Context()
 
-	if err := p.Prepare(ctx); err != nil {
+	if got := p.Quarantined(); len(got) != 0 {
+		t.Fatalf("Quarantined() before Prepare = %+v, want nothing read yet", got)
+	}
+	if err := p.Prepare(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if got := p.Quarantined(); len(got) != 1 || got[0].Table != "shop.items" {
 		t.Fatalf("Quarantined() = %+v, want the saved table before the first run", got)
-	}
-	p.Release([]string{"shop.items"}, "u:1-7")
-	if err := p.SaveQuarantine(ctx); err != nil {
-		t.Fatal(err)
-	}
-
-	pos := h.store.current()
-	entries, _ := checkpoint.DecodeQuarantine(pos.Quarantine)
-	if pos.GTIDSet != "u:1-7" || pos.Version != 70 || len(entries) != 1 || entries[0].Until != "u:1-7" {
-		t.Errorf("saved state = %+v, want the position kept and the table released with its fence", pos)
 	}
 }
 
@@ -631,38 +622,6 @@ func TestAGuardProblemUnderStopEndsTheServiceRatherThanFailingReplication(t *tes
 	}
 }
 
-// TestATableQuarantinedDuringTheSaveOfTheListIsSavedLater: the list saved is the one encoded before
-// the save, so a table set aside meanwhile is left to the next save, which the flag asks for.
-func TestATableQuarantinedDuringTheSaveOfTheListIsSavedLater(t *testing.T) {
-	for _, saveFails := range []bool{false, true} {
-		h := newHarness(t)
-		h.store.pos, h.store.found = checkpoint.Position{Tables: "{}", GTIDSet: "u:1-7", Version: 70}, true
-		p := h.pipeline(t)
-		ctx := t.Context()
-		if err := p.Prepare(ctx); err != nil {
-			t.Fatal(err)
-		}
-		p.quarantine("shop.items", errcode.TBL101, "no primary key", false)
-		h.store.onSave = func(checkpoint.Position) {
-			h.store.onSave = nil
-			p.quarantine("shop.orders", errcode.TBL101, "no primary key", false) // the preflight, meanwhile
-		}
-		if saveFails {
-			h.store.saveErrs = map[int]error{1: errors.New("the store is down")}
-			h.store.onSave = nil
-		}
-
-		err := p.SaveQuarantine(ctx)
-
-		if saveFails != (err != nil) {
-			t.Fatalf("save fails %v: SaveQuarantine() = %v", saveFails, err)
-		}
-		if !p.qChanged.Load() {
-			t.Errorf("save fails %v: the list is marked saved, though it changed during the save or was not saved", saveFails)
-		}
-	}
-}
-
 // TestTheStartPositionIsReportedBeforeAnythingIsRead: a restart on a quiet source, or one that starts
 // paused, shows where it stands without waiting for a save.
 func TestTheStartPositionIsReportedBeforeAnythingIsRead(t *testing.T) {
@@ -741,10 +700,7 @@ func TestAQuarantinedTableTheConfigurationNoLongerReplicatesIsSetAsideQuietly(t 
 	if got := h.snapshot.(*fakeSnapshot).defs; got != 0 {
 		t.Errorf("autoresync read %d tables, want none: the recoverable shop.gone is not replicated", got)
 	}
-	if err := p.SaveQuarantine(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	entries, _ := checkpoint.DecodeQuarantine(h.store.current().Quarantine)
+	entries, _ := checkpoint.DecodeQuarantine(p.q.encode()) // what the next save writes
 	if got := quarantinedTables(entries); !slices.Equal(got, []string{"shop.gone", "shop.items"}) {
 		t.Errorf("saved quarantine = %v, want shop.gone kept for when it is replicated again", got)
 	}

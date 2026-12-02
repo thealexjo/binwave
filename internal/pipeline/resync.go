@@ -1359,7 +1359,7 @@ func (p *Pipeline) startResync(ctx context.Context, name string, def *schema.Tab
 		return fmt.Errorf("%s is being resynchronized already", name)
 	}
 	if p.cfg.DDL.DryRun {
-		return errors.New("ddl.dry_run is set, and a resync creates a table: run the statements yourself or turn dry_run off")
+		return errors.New("ddl.dry_run is set, and a resync creates, swaps and drops tables: turn ddl.dry_run off for the resync")
 	}
 	db, table, _ := cutQualified(name)
 	// The stream and the snapshot must see one structure: a change of it that the stream has not

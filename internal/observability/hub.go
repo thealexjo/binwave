@@ -197,7 +197,7 @@ func NewHub(opts Options) *Hub {
 		h.retries, h.adjustments, h.insertSeconds, h.bufferRows, h.bufferBytes, h.tables,
 		fn("lag_seconds", "How far ClickHouse is behind the source. 0 while the source has nothing more to send; otherwise the age of the oldest change not yet written and saved. "+
 			"A quiet source shows 0, not the time since its last change.", func() float64 { return h.snapshot().lag.Seconds() }),
-		fn("quarantined_tables", "Tables that are not being replicated because they cannot be: each is logged, listed in /status and stays behind the source until it is resynchronized and released.",
+		fn("quarantined_tables", "Tables that are not being replicated because they cannot be: each is logged, listed in /status and stays behind the source until it is resynchronized.",
 			func() float64 { return float64(len(h.snapshot().quarantined)) }),
 		fn("paused", "1 while replication is paused: the service is up and reads nothing. The lag then grows from where it stood when the pause began.", func() float64 {
 			if h.snapshot().state == StatePaused {

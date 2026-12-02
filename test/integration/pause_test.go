@@ -169,9 +169,10 @@ func TestStoppingAPausedServiceIsAGracefulStop(t *testing.T) {
 	}
 }
 
-// TestTablesCommandsWorkOnARunningServiceThroughTheControlChannel: the operator no longer has to
-// stop the service to look at the quarantine or release a table.
-func TestTablesCommandsWorkOnARunningServiceThroughTheControlChannel(t *testing.T) {
+// TestTheQuarantineIsWorkedOnThroughTheControlChannelOfARunningService: the operator does not stop
+// the service to look at the quarantine, or to bring a table back once its cause is fixed: a resync
+// reads it again with its history, the changes made while it was set aside included.
+func TestTheQuarantineIsWorkedOnThroughTheControlChannelOfARunningService(t *testing.T) {
 	t.Parallel()
 	my := testenv.StartMySQL(t)
 	ch := testenv.StartClickHouse(t)
@@ -187,18 +188,20 @@ func TestTablesCommandsWorkOnARunningServiceThroughTheControlChannel(t *testing.
 		t.Fatalf("Quarantined() = %+v, %v, want the table from the running service", entries, err)
 	}
 
-	// The cause is fixed, then the table is released, all with the service running.
-	mustExec(t, my, "ALTER TABLE binwave.later ADD PRIMARY KEY (id)")
-	released, unknown, err := c.Release(context.Background(), []string{"binwave.later", "binwave.nope"})
-	if err != nil || len(released) != 1 || len(unknown) != 1 {
-		t.Fatalf("Release() = %v, %v, %v", released, unknown, err)
-	}
-	if got := e.quarantinedTables(); len(got) != 0 {
-		t.Errorf("still quarantined: %v", got)
-	}
-
+	// Changes while it is set aside; then the cause is fixed and the table resynchronized, all with
+	// the service running.
 	mustExec(t, my, "INSERT INTO binwave.later VALUES (1, 1), (2, 2)")
-	waitUntil(t, "the released table to replicate", 60*time.Second, func() bool { return chRowCount(t, ch, "later") == 2 })
+	mustExec(t, my, "ALTER TABLE binwave.later ADD PRIMARY KEY (id)")
+	results, err := c.Resync(context.Background(), []string{"binwave.later"})
+	if err != nil || len(results) != 1 || results[0].Error != "" {
+		t.Fatalf("Resync() = %+v, %v", results, err)
+	}
+	waitUntil(t, "the resync to take the table out of quarantine", 60*time.Second, func() bool {
+		return len(e.quarantinedTables()) == 0 && chRowCount(t, ch, "later") == 2
+	})
+
+	mustExec(t, my, "INSERT INTO binwave.later VALUES (3, 3)")
+	waitUntil(t, "the table to replicate", 60*time.Second, func() bool { return chRowCount(t, ch, "later") == 3 })
 	e.stillRunning(t)
 }
 

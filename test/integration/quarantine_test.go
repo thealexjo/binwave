@@ -4,12 +4,12 @@ package integration
 
 import (
 	"context"
-	"net"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/thealexjo/binwave/internal/app"
+	"github.com/thealexjo/binwave/internal/checkpoint"
 	"github.com/thealexjo/binwave/internal/config"
 	"github.com/thealexjo/binwave/internal/engine"
 	"github.com/thealexjo/binwave/internal/observability"
@@ -142,51 +142,6 @@ func TestTablesThatCannotBeReplicatedAreSetAsideAndTheRestGoesOn(t *testing.T) {
 	if err != nil || len(entries) != 2 {
 		t.Fatalf("Quarantined() = %+v, %v, want the two tables", entries, err)
 	}
-
-	// Releasing takes a table out; releasing what is not quarantined is reported.
-	released, unknown, err := admin.Release(context.Background(), []string{"binwave.keyless", "binwave.nope"}, true)
-	if err != nil || len(released) != 1 || released[0] != "binwave.keyless" || len(unknown) != 1 || unknown[0] != "binwave.nope" {
-		t.Fatalf("Release() = %v, %v, %v", released, unknown, err)
-	}
-	entries, _ = admin.Quarantined(context.Background())
-	var stillQuarantined, fenced []string
-	for _, en := range entries {
-		if en.Released() {
-			fenced = append(fenced, en.Table)
-		} else {
-			stillQuarantined = append(stillQuarantined, en.Table)
-		}
-	}
-	if strings.Join(stillQuarantined, ",") != "binwave.child" || strings.Join(fenced, ",") != "binwave.keyless" {
-		t.Errorf("after the release: quarantined %v, released with a fence %v; want the child quarantined and the keyless table fenced", stillQuarantined, fenced)
-	}
-}
-
-// TestReleaseRefusesWhileTheServiceRuns: the running service would save its own state over it.
-func TestReleaseRefusesWhileTheServiceRuns(t *testing.T) {
-	t.Parallel()
-	my := testenv.StartMySQL(t)
-	ch := testenv.StartClickHouse(t)
-	cfg := engineConfig(t, my, ch, "file")
-
-	// Something answers on the observability address.
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = ln.Close() }()
-	cfg.Observability.Listen = ln.Addr().String()
-
-	_, _, err = engine.New(cfg, quietLogger()).Release(context.Background(), []string{"binwave.x"}, false)
-	if err == nil || !strings.Contains(err.Error(), "seems to be running") {
-		t.Fatalf("Release() = %v, want a refusal", err)
-	}
-
-	// Nothing answers: the release goes on (and finds nothing to release).
-	_ = ln.Close()
-	if _, unknown, err := engine.New(cfg, quietLogger()).Release(context.Background(), []string{"binwave.x"}, false); err != nil || len(unknown) != 1 {
-		t.Errorf("Release() = %v, %v, want the unknown table reported", unknown, err)
-	}
 }
 
 // TestHandMadeTableThatDoesNotMatchIsQuarantined: the ClickHouse table of an operator has a
@@ -276,11 +231,12 @@ func TestTableCreatedLaterThatCannotBeReplicatedIsQuarantined(t *testing.T) {
 	e.stillRunning(t)
 }
 
-// TestReleaseAfterAStopDoesNotReplayTheTimeBeforeTheFix: the trap of releasing a table on a
-// stopped service. The changes of the table that the service had not read when it stopped are
-// read after the start, with the structure of their time (no key). The fence of the release keeps
-// them out: only what happens after the release is replicated.
-func TestReleaseAfterAStopDoesNotReplayTheTimeBeforeTheFix(t *testing.T) {
+// TestATableReleasedEarlierOnAStoppedServiceDoesNotReplayTheTimeBeforeTheFix: tables release of an
+// earlier binwave fenced a table in the saved state of a stopped service, and this one starts on it.
+// The changes of the table that the service had not read when it stopped are read after the start,
+// with the structure of their time (no key). The fence keeps them out: only what happens after the
+// release is replicated.
+func TestATableReleasedEarlierOnAStoppedServiceDoesNotReplayTheTimeBeforeTheFix(t *testing.T) {
 	t.Parallel()
 	my := testenv.StartMySQL(t)
 	ch := testenv.StartClickHouse(t)
@@ -295,11 +251,26 @@ func TestReleaseAfterAStopDoesNotReplayTheTimeBeforeTheFix(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The cause is fixed after those changes in the binlog; then the table is released.
+	// The cause is fixed after those changes in the binlog; then the table is released as tables
+	// release did: the fence is what the source has executed, saved with the entry.
 	mustExec(t, my, "ALTER TABLE binwave.later ADD PRIMARY KEY (id)")
-	released, _, err := engine.New(cfg, quietLogger()).Release(context.Background(), []string{"binwave.later"}, true)
-	if err != nil || len(released) != 1 {
-		t.Fatalf("Release() = %v, %v", released, err)
+	var fence string
+	if err := my.DB.QueryRow("SELECT @@GLOBAL.gtid_executed").Scan(&fence); err != nil {
+		t.Fatal(err)
+	}
+	store := checkpoint.NewFile(cfg.Checkpoint.FilePath)
+	pos, found, err := store.Load(context.Background())
+	if err != nil || !found {
+		t.Fatalf("Load() = %v, %v", found, err)
+	}
+	entries, err := checkpoint.DecodeQuarantine(pos.Quarantine)
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("saved quarantine = %+v, %v", entries, err)
+	}
+	entries[0].Until = strings.ReplaceAll(fence, "\n", "")
+	pos.Quarantine = checkpoint.EncodeQuarantine(entries)
+	if err := store.Save(context.Background(), pos); err != nil {
+		t.Fatal(err)
 	}
 
 	e = startHubEngine(t, cfg)
