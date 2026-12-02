@@ -99,9 +99,9 @@ func TestTheOperatorFlowWithARunningService(t *testing.T) {
 	})
 	s.mustExec("INSERT INTO binwave.later VALUES (1, 1), (2, 2)") // lost for ClickHouse: the table is set aside
 
-	out, code := binwaveCmd(t, "tables", "list", "--config", cfg)
-	if code != 0 || !strings.Contains(out, "binwave.later") || !strings.Contains(out, "reason:") {
-		t.Errorf("tables list on a running service: exit %d, output:\n%s", code, out)
+	out, code := binwaveCmd(t, "replica", "issues", "--config", cfg)
+	if code != 0 || !strings.Contains(out, "=== quarantined tables ===\ntotal: 1") || !strings.Contains(out, "binwave.later") {
+		t.Errorf("replica issues on a running service: exit %d, output:\n%s", code, out)
 	}
 
 	// The operator fixes the cause: the table gets a key. Then releases it, without stopping anything.
@@ -155,9 +155,9 @@ func TestTheOperatorFlowWithAStoppedService(t *testing.T) {
 		t.Fatalf("graceful stop exited with %d", code)
 	}
 
-	out, code := binwaveCmd(t, "tables", "list", "--config", cfg)
-	if code != 0 || !strings.Contains(out, "binwave.later") || !strings.Contains(out, "reason:") {
-		t.Errorf("tables list: exit %d, output:\n%s", code, out)
+	out, code := binwaveCmd(t, "replica", "issues", "--config", cfg)
+	if code != 0 || !strings.Contains(out, "=== quarantined tables (saved state) ===\ntotal: 1") || !strings.Contains(out, "binwave.later") {
+		t.Errorf("replica issues: exit %d, output:\n%s", code, out)
 	}
 	s.mustExec("ALTER TABLE binwave.later ADD PRIMARY KEY (id)")
 	out, code = binwaveCmd(t, "tables", "release", "--accept-data-gap", "--config", cfg, "binwave.later")
@@ -165,7 +165,8 @@ func TestTheOperatorFlowWithAStoppedService(t *testing.T) {
 		t.Fatalf("tables release: exit %d, output:\n%s", code, out)
 	}
 	// Until the stream passes the fence the list shows the table as released, not as quarantined.
-	if out, _ := binwaveCmd(t, "tables", "list", "--config", cfg); !strings.Contains(out, "binwave.later") || !strings.Contains(out, "still skipped") {
+	if out, _ := binwaveCmd(t, "replica", "issues", "--config", cfg); !strings.Contains(out, "(saved state) ===\nnone\nreleased: 1") ||
+		!strings.Contains(out, "binwave.later") || !strings.Contains(out, "released, replicates after its fence") {
 		t.Errorf("after the release the list shows: %s", out)
 	}
 

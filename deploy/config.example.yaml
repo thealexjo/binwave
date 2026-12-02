@@ -51,7 +51,7 @@ tables:
   exclude: ["shop.tmp_*"]
   # target_database: ""             # default: each table goes to a ClickHouse database named like its MySQL database; set it to collect all tables in one database
   # database_map: {}                # rename one source database on its way to ClickHouse, e.g. {shop: shop_mirror}; a database not named here keeps its own name. tables.overrides stays keyed by the source database regardless. Cannot be combined with target_database
-  # on_replication_error: quarantine  # quarantine | stop; a table that cannot be replicated (unconvertible value, unresolvable schema change, no key) is set aside and the others go on; stop halts the whole service. See "binwave tables list"
+  # on_replication_error: quarantine  # quarantine | stop; a table that cannot be replicated (unconvertible value, unresolvable schema change, no key) is set aside and the others go on; stop halts the whole service. See "binwave replica issues"
   # foreign_key_cascades: error     # error | warn | ignore; ON DELETE/UPDATE CASCADE never reaches the binlog, so ClickHouse would keep rows MySQL has deleted; error puts such a table under on_replication_error
   # autoresync: false                # resynchronize a quarantined table by itself (no operator) when the reason is one a resync fixes on its own (a generated column, an expression default, a type change MySQL recalculates); never for a table quarantined for a reason a resync cannot fix (no key, for instance)
   overrides:

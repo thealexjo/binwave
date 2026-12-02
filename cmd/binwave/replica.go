@@ -19,7 +19,7 @@ import (
 	"github.com/thealexjo/binwave/internal/termstyle"
 )
 
-const replicaUsage = `Usage: binwave replica <status|start|stop> [--config FILE] [--skip-transactions N] [--gtid-next GTID]
+const replicaUsage = `Usage: binwave replica <status|start|stop|issues> [--config FILE] [--skip-transactions N] [--gtid-next GTID]
 
   --config defaults to /etc/binwave/config.yaml.
 
@@ -38,6 +38,10 @@ const replicaUsage = `Usage: binwave replica <status|start|stop> [--config FILE]
             Like MySQL's STOP REPLICA, it is not kept across a restart of the service
             (replication.autostart: false is). The source keeps its binary logs, so nothing is
             lost; do not stop for longer than the source keeps them (binlog_expire_logs_seconds).
+  issues    Show what needs a person: the state of replication, and the quarantined tables with
+            their reason and what to do. Every section says OK or none, or that it is not known.
+            No values of a row are shown. Without a running service the quarantined tables are
+            read from the saved state, with the whole configuration and its secrets.
 
 The commands talk to a running service over its Unix socket: control.socket of the configuration,
 /run/binwave/binwave.sock by default. Nothing else of the configuration is read, so the secrets the
@@ -57,7 +61,7 @@ type controlClient interface {
 }
 
 // replicaSubcommands are the commands `binwave replica` takes.
-var replicaSubcommands = map[string]bool{"status": true, "start": true, "stop": true}
+var replicaSubcommands = map[string]bool{"status": true, "start": true, "stop": true, "issues": true}
 
 // runReplica implements `binwave replica`.
 func runReplica(ctx context.Context, args []string, stdout, stderr io.Writer, deps runDeps) int {
@@ -89,6 +93,8 @@ func runReplica(ctx context.Context, args []string, stdout, stderr io.Writer, de
 	again := repeatFlags(fs, "config")
 
 	switch sub {
+	case "issues":
+		return runIssues(ctx, c, name, configPath, again, stdout, stderr, deps)
 	case "stop":
 		if err := c.Pause(ctx); err != nil {
 			return controlFailure(stderr, name, err)

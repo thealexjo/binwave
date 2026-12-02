@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/thealexjo/binwave/internal/checkpoint"
 	"github.com/thealexjo/binwave/internal/control"
 	"github.com/thealexjo/binwave/internal/observability"
 )
@@ -20,10 +21,15 @@ import (
 // naming that form.
 func TestTheOldFormsOfTheCommandsDoWhatTheNewOnesDo(t *testing.T) {
 	cfg := writeConfig(t, controlConfig)
+	quarantined := []checkpoint.Quarantined{{Table: "shop.orders", Code: "TBL101", Reason: "no key"}}
 	tests := []struct {
 		old, new []string
 		err      error
 		wantCode int
+		entries  []checkpoint.Quarantined
+		saved    *fakeAdmin // no service answers, and this is the saved state
+		// quarantinedErr is what the service answers when asked for the quarantined tables.
+		quarantinedErr error
 	}{
 		{old: []string{"replication", "pause"}, new: []string{"replica", "stop"}},
 		{old: []string{"replication", "pause"}, new: []string{"replica", "stop"}, err: control.ErrNotRunning, wantCode: exitError},
@@ -45,6 +51,13 @@ func TestTheOldFormsOfTheCommandsDoWhatTheNewOnesDo(t *testing.T) {
 		{old: []string{"tables", "resync", "--force=maybe", "shop.orders"}, new: []string{"snapshot", "resync", "--force=maybe", "shop.orders"}, wantCode: exitUsage},
 		{old: []string{"tables", "resync", "--", "shop.orders", "--force"}, new: []string{"snapshot", "resync", "--", "shop.orders", "--force"}},
 		{old: []string{"tables", "resync", "shop.orders", "--config", "--force"}, new: []string{"snapshot", "resync", "shop.orders", "--config", "--force"}, wantCode: exitConfig},
+		{old: []string{"tables", "list"}, new: []string{"replica", "issues"}, entries: quarantined},
+		{old: []string{"tables", "list"}, new: []string{"replica", "issues"}},
+		{old: []string{"tables", "list", "--force", "--accept-data-gap"}, new: []string{"replica", "issues"}, entries: quarantined},
+		{old: []string{"tables", "list"}, new: []string{"replica", "issues"}, saved: &fakeAdmin{entries: quarantined}},
+		// The service answers but does not know the list yet: tables list failed, and is retried.
+		{old: []string{"tables", "list"}, new: []string{"replica", "issues"}, quarantinedErr: control.ErrStarting, wantCode: exitError},
+		{old: []string{"tables", "list", "shop.orders"}, new: []string{"replica", "issues", "shop.orders"}, wantCode: exitUsage},
 	}
 	for _, tt := range tests {
 		t.Run(strings.Join(tt.old, " "), func(t *testing.T) {
@@ -55,9 +68,13 @@ func TestTheOldFormsOfTheCommandsDoWhatTheNewOnesDo(t *testing.T) {
 				stdout, stderr string
 			}
 			do := func(args []string) outcome {
-				f := &fakeControl{err: tt.err, status: observability.Status{State: observability.StateReady, Position: "u:1-5", Tables: 4}}
+				f := &fakeControl{err: tt.err, entries: tt.entries, quarantinedErr: tt.quarantinedErr, status: observability.Status{State: observability.StateReady, Position: "u:1-5", Tables: 4}}
+				deps := controlDeps(f)
+				if tt.saved != nil {
+					deps = tablesDeps(tt.saved)
+				}
 				var stdout, stderr bytes.Buffer
-				code := runWith(context.Background(), slices.Concat(args[:2], []string{"--config", cfg}, args[2:]), &stdout, &stderr, controlDeps(f))
+				code := runWith(context.Background(), slices.Concat(args[:2], []string{"--config", cfg}, args[2:]), &stdout, &stderr, deps)
 				return outcome{code, f.calls, f.socket, stdout.String(), stderr.String()}
 			}
 			old, current := do(tt.old), do(tt.new)
@@ -115,7 +132,7 @@ func TestTheHelpShowsOnlyTheNewForms(t *testing.T) {
 		runWith(context.Background(), []string{section}, &out, &usage, depsWith(nil, nil))
 		help += usage.String()
 	}
-	for _, old := range []string{"replication pause", "replication resume", "replication status", "snapshot-rate", "tables resync", "binwave replication", "pause|", "|resume"} {
+	for _, old := range []string{"replication pause", "replication resume", "replication status", "snapshot-rate", "tables resync", "tables list", "(list)", "binwave replication", "pause|", "|resume"} {
 		if strings.Contains(help, old) {
 			t.Errorf("the help shows the old form %q:\n%s", old, help)
 		}

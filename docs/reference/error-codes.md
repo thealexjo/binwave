@@ -93,9 +93,9 @@ The process is alive, `binwave replica status` shows the GTID and the reason, `r
 | `SYNC102` | the shadow table disappeared — starting over | — | informational, nothing to do |
 | `SYNC103` | the structure changed while the service was not running — starting over | — | informational |
 | `SYNC104` | the shadow table could not be dropped, or its name is taken by a leftover or by a table binwave did not make, or a table carries the marker of a swap that was not finished | — | drop the table under the shadow name manually (`DROP TABLE`) if it is not needed, or rename it; remove a leftover marker (`ALTER TABLE ... MODIFY COMMENT ''`) once the table is the one to keep; then resync the table (`replica start` when replication stopped) |
-| `SYNC105` | DDL during a resync or initial load — progress is reset, starting over | — | informational, it will be retried automatically |
+| `SYNC105` | DDL during a resync or initial load — progress is reset, starting over. A table renamed during its resync is quarantined with this code under the new name: it holds the rows of before the resync and nothing since | yes, if the resync was an autoresync | the restart is informational; a quarantined table: `binwave snapshot resync` |
 | `SYNC201` | `tables.autoresync` started a resync by itself | — | informational |
-| `SYNC202` | `tables.autoresync` could not read or start — the table stays in quarantine | — | look at `tables list`, sort it out manually |
+| `SYNC202` | `tables.autoresync` could not read or start — the table stays in quarantine | — | look at `replica issues`, sort it out manually |
 | `SYNC203` | `tables.autoresync` ran out of attempts — the table stays in quarantine | — | `binwave snapshot resync` manually after the reason is fixed |
 
 ## `CTL` — control and operator commands

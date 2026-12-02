@@ -96,9 +96,9 @@ func TestCommandsUseTheDefaultConfigPathWhenConfigIsOmitted(t *testing.T) {
 		}
 	})
 
-	t.Run("tables list", func(t *testing.T) {
+	t.Run("replica issues", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := runWith(context.Background(), []string{"tables", "list"}, &stdout, &stderr, tablesDeps(&fakeAdmin{}))
+		code := runWith(context.Background(), []string{"replica", "issues"}, &stdout, &stderr, tablesDeps(&fakeAdmin{}))
 		if code != exitOK {
 			t.Errorf("exit code = %d, want %d (stderr: %s)", code, exitOK, stderr.String())
 		}

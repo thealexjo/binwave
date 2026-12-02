@@ -40,9 +40,9 @@ const usage = `Usage: binwave <command> [flags]
 Commands:
   run       Replicate MySQL changes into ClickHouse until stopped
   check     Validate a configuration file; with --connect, also check both databases
-  replica   Show, start or stop the replication of a running service
+  replica   Show, start or stop the replication of a running service, or what needs a person (issues)
   snapshot  Read tables again from the source (resync), or tune the reads while they run (rate, chunk-size)
-  tables    List the quarantined tables (list) or release them (release <table>...)
+  tables    Release quarantined tables (release <table>...)
   version   Print build information
   help      Show this help
 

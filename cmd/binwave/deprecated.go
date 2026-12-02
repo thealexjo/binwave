@@ -16,8 +16,9 @@ var oldForms = map[[2]string]newForm{
 	{"replication", "status"}:        {form: []string{"replica", "status"}},
 	{"replication", "snapshot-rate"}: {form: []string{"snapshot", "rate"}},
 	{"replication", "chunk-size"}:    {form: []string{"snapshot", "chunk-size"}},
-	// tables took --force and --accept-data-gap for all of its commands; they changed nothing in resync.
+	// tables took --force and --accept-data-gap for all of its commands; they changed nothing in these.
 	{"tables", "resync"}: {form: []string{"snapshot", "resync"}, dropped: []string{"force", "accept-data-gap"}},
+	{"tables", "list"}:   {form: []string{"replica", "issues"}, dropped: []string{"force", "accept-data-gap"}},
 }
 
 // newForm is the form of a command that replaced an old one.

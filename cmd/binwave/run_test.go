@@ -282,27 +282,6 @@ func tablesDeps(admin *fakeAdmin) runDeps {
 	return deps
 }
 
-func TestTablesListShowsWhatIsQuarantinedAndWhy(t *testing.T) {
-	admin := &fakeAdmin{entries: []checkpoint.Quarantined{{Table: "shop.orders", Since: "u:1-5", Code: "TBL101", Reason: "no primary key", At: time.Date(2030, 1, 2, 3, 4, 5, 0, time.UTC)}}}
-	var stdout, stderr bytes.Buffer
-
-	code := runWith(context.Background(), []string{"tables", "list", "--config", writeConfig(t, validConfig)}, &stdout, &stderr, tablesDeps(admin))
-
-	if code != exitOK {
-		t.Fatalf("exit code = %d\n%s", code, stderr.String())
-	}
-	for _, want := range []string{"shop.orders", "u:1-5", "TBL101", "no primary key", "2030-01-02T03:04:05Z"} {
-		assertContains(t, "stdout", stdout.String(), want)
-	}
-
-	stdout.Reset()
-	code = runWith(context.Background(), []string{"tables", "list", "--config", writeConfig(t, validConfig)}, &stdout, &stderr, tablesDeps(&fakeAdmin{}))
-	if code != exitOK {
-		t.Errorf("exit code = %d", code)
-	}
-	assertContains(t, "stdout", stdout.String(), "no tables are quarantined")
-}
-
 func TestTablesReleaseSaysWhatIsLostAndReportsUnknownTables(t *testing.T) {
 	admin := &fakeAdmin{entries: []checkpoint.Quarantined{{Table: "shop.orders"}}}
 	var stdout, stderr bytes.Buffer
@@ -357,24 +336,15 @@ func TestTablesReleaseWithoutTheAcknowledgementIsRefused(t *testing.T) {
 	}
 }
 
-func TestTablesListShowsAFenceThatIsNotPassedYet(t *testing.T) {
-	admin := &fakeAdmin{entries: []checkpoint.Quarantined{{Table: "shop.orders", Until: "u:1-9"}}}
-	var stdout, stderr bytes.Buffer
-
-	runWith(context.Background(), []string{"tables", "list", "--config", writeConfig(t, validConfig)}, &stdout, &stderr, tablesDeps(admin))
-
-	assertContains(t, "stdout", stdout.String(), "still skipped")
-	assertContains(t, "stdout", stdout.String(), "u:1-9")
-}
-
 func TestTablesUsageErrors(t *testing.T) {
 	cfg := writeConfig(t, validConfig)
 	for name, args := range map[string][]string{
 		"no subcommand":          {"tables"},
 		"unknown subcommand":     {"tables", "drop", "--config", cfg},
-		"empty config":           {"tables", "list", "--config", ""},
+		"empty config":           {"tables", "release", "--accept-data-gap", "--config", "", "shop.orders"},
 		"release without tables": {"tables", "release", "--config", cfg},
 		"list with arguments":    {"tables", "list", "--config", cfg, "shop.orders"},
+		"issues with arguments":  {"replica", "issues", "--config", cfg, "shop.orders"},
 	} {
 		var stdout, stderr bytes.Buffer
 		if code := runWith(context.Background(), args, &stdout, &stderr, tablesDeps(&fakeAdmin{})); code != exitUsage {
@@ -390,6 +360,8 @@ type fakeControl struct {
 	status  observability.Status
 	entries []checkpoint.Quarantined
 	socket  string // the socket it was built for
+	// quarantinedErr is what Quarantined answers instead of err, when set.
+	quarantinedErr error
 }
 
 func (f *fakeControl) Pause(context.Context) error { f.calls = append(f.calls, "pause"); return f.err }
@@ -416,6 +388,9 @@ func (f *fakeControl) ChunkSize(_ context.Context, rows int) error {
 
 func (f *fakeControl) Quarantined(context.Context) ([]checkpoint.Quarantined, error) {
 	f.calls = append(f.calls, "quarantined")
+	if f.quarantinedErr != nil {
+		return nil, f.quarantinedErr
+	}
 	return f.entries, f.err
 }
 
@@ -536,7 +511,7 @@ func TestTheControlCommandsNeedOnlyTheSocket(t *testing.T) {
 		cfg := writeConfig(t, tt.yaml)
 		for _, args := range [][]string{
 			{"replica", "status", "--config", cfg},
-			{"tables", "list", "--config", cfg},
+			{"replica", "issues", "--config", cfg},
 			{"tables", "release", "--accept-data-gap", "--config", cfg, "shop.orders"},
 			{"snapshot", "resync", "--config", cfg, "shop.orders"},
 		} {
@@ -558,12 +533,12 @@ func TestTablesWithoutAServiceNeedTheWholeConfiguration(t *testing.T) {
 	cfg := writeConfig(t, strings.Replace(validConfig, "password: top-secret", `password: "${BINWAVE_TEST_UNSET_PASSWORD}"`, 1))
 	var stdout, stderr bytes.Buffer
 
-	code := runWith(context.Background(), []string{"tables", "list", "--config", cfg}, &stdout, &stderr, tablesDeps(&fakeAdmin{}))
+	code := runWith(context.Background(), []string{"replica", "issues", "--config", cfg}, &stdout, &stderr, tablesDeps(&fakeAdmin{}))
 
 	if code != exitConfig {
 		t.Errorf("exit code = %d, want %d", code, exitConfig)
 	}
-	assertContains(t, "stderr", stderr.String(), "no service answers on /run/binwave/binwave.sock")
+	assertContains(t, "stderr", stderr.String(), "no service answers on the control socket (/run/binwave/binwave.sock)")
 	assertContains(t, "stderr", stderr.String(), "BINWAVE_TEST_UNSET_PASSWORD is not set")
 }
 
