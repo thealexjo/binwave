@@ -14,7 +14,7 @@ import (
 	"github.com/thealexjo/binwave/internal/termstyle"
 )
 
-const tablesUsage = `Usage: binwave tables <list|release|resync> [--config FILE] [flags] [table...]
+const tablesUsage = `Usage: binwave tables <list|release> [--config FILE] [flags] [table...]
 
   --config defaults to /etc/binwave/config.yaml.
 
@@ -23,12 +23,6 @@ const tablesUsage = `Usage: binwave tables <list|release|resync> [--config FILE]
                            Replicate the tables again from now on. The changes made while a table was
                            quarantined are NOT in ClickHouse: releasing does not bring them, and the
                            flag says you know. Fix the cause of the quarantine first.
-
-  resync <db.table>...     Read the tables again from the source, into a shadow table next to each one, while
-                           replication goes on, and replace the table with the copy when it is complete. The
-                           old table is dropped by the swap. Only a running service can do it. A quarantined
-                           table leaves quarantine when its resync begins; "binwave replication status" shows
-                           how far each resync is.
 
 With a running service the commands go through its control socket: control.socket of the
 configuration, /run/binwave/binwave.sock by default; nothing else of the configuration is read, so
@@ -40,7 +34,7 @@ answers on observability.listen, because a service would save its own state over
 
 // runTables implements `binwave tables`.
 func runTables(ctx context.Context, args []string, stdout, stderr io.Writer, deps runDeps) int {
-	if len(args) == 0 || (args[0] != "list" && args[0] != "release" && args[0] != "resync") {
+	if len(args) == 0 || (args[0] != "list" && args[0] != "release") {
 		fmt.Fprint(stderr, tablesUsage)
 		return exitUsage
 	}
@@ -66,7 +60,7 @@ func runTables(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 		fmt.Fprintln(stderr, "binwave tables list: no positional arguments are accepted")
 		return exitUsage
 	}
-	if (sub == "release" || sub == "resync") && len(positional) == 0 {
+	if sub == "release" && len(positional) == 0 {
 		fmt.Fprintf(stderr, "binwave tables %s: name the tables, as database.table\n", sub)
 		return exitUsage
 	}
@@ -82,9 +76,6 @@ func runTables(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 		return exitConfig
 	}
 	c := deps.newControl(socket)
-	if sub == "resync" {
-		return resyncTables(ctx, c, positional, repeatFlags(fs, "config"), stdout, stderr)
-	}
 	// offline is what works on the saved state without a running service: it needs the whole
 	// configuration, secrets included.
 	offline := func() (tablesAdmin, int) {
@@ -159,27 +150,4 @@ func runTables(ctx context.Context, args []string, stdout, stderr io.Writer, dep
 		return exitError
 	}
 	return exitOK
-}
-
-// resyncTables asks for the resyncs and reports which began.
-func resyncTables(ctx context.Context, c controlClient, tables []string, again string, stdout, stderr io.Writer) int {
-	results, err := c.Resync(ctx, tables)
-	if errors.Is(err, control.ErrNotRunning) {
-		fmt.Fprintf(stderr, "binwave tables resync: %v: a resync is run by the service, start it first\n", err)
-		return exitError
-	}
-	if err != nil {
-		fmt.Fprintf(stderr, "binwave tables resync: %v\n", err)
-		return exitError
-	}
-	code := exitOK
-	for _, r := range results {
-		if r.Error != "" {
-			fmt.Fprintf(stderr, "%s: not resynchronized: %s\n", r.Table, r.Error)
-			code = exitError
-			continue
-		}
-		fmt.Fprintf(stdout, "%s: resync begun. It goes on in the service; `binwave replication status%s` shows how far it is\n", r.Table, again)
-	}
-	return code
 }

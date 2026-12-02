@@ -55,7 +55,7 @@ They lead to a quarantine (`tables.on_replication_error: quarantine`, the defaul
 | `TBL204` | all columns are excluded | — (configuration error) | fix `exclude_columns` |
 | `TBL301` | a foreign key with `ON DELETE`/`ON UPDATE CASCADE`/`SET NULL`/`SET DEFAULT` | no | set `tables.foreign_key_cascades: warn` deliberately, or remove the cascade in the source |
 | `TBL401` | two source tables point to one ClickHouse table, or one to the shadow table (`<table>__resync`) or the rebuild copy (`<table>__rebuild`) of the other | — (configuration error) | separate them with `tables.overrides.<t>.target_table` or `tables.database_map` |
-| `TBL501` | the source server may write wrong values of the column into the binlog, by a known bug of its version: a `COLUMN_FORMAT COMPRESSED` column of a partitioned table on Percona Server before 8.0.35 (PS-7806: a statement that reads the table in index order across partitions, such as a `DELETE`) | no | upgrade the source to Percona Server 8.0.35-27 or newer, remove the compression (`MODIFY ... COLUMN_FORMAT DEFAULT`) or exclude the column (`exclude_columns`); then `binwave tables resync` |
+| `TBL501` | the source server may write wrong values of the column into the binlog, by a known bug of its version: a `COLUMN_FORMAT COMPRESSED` column of a partitioned table on Percona Server before 8.0.35 (PS-7806: a statement that reads the table in index order across partitions, such as a `DELETE`) | no | upgrade the source to Percona Server 8.0.35-27 or newer, remove the compression (`MODIFY ... COLUMN_FORMAT DEFAULT`) or exclude the column (`exclude_columns`); then `binwave snapshot resync` |
 
 ## `DDL` — schema changes in the stream
 
@@ -77,32 +77,32 @@ They lead to a quarantine (`tables.on_replication_error: quarantine`, the defaul
 
 ## `REPL` — failure of a specific transaction (state `failed`)
 
-The process is alive, `binwave replication status` shows the GTID and the reason, `replication resume` retries or skips.
+The process is alive, `binwave replica status` shows the GTID and the reason, `replica start` retries or skips.
 
 | Code | Reason | What to do |
 |---|---|---|
-| `REPL101` | ClickHouse rejected the write with an unresolvable conflict | look at `replication status`; most often a `resync` is needed |
+| `REPL101` | ClickHouse rejected the write with an unresolvable conflict | look at `replica status`; most often a `resync` is needed |
 | `REPL102` | the table schema has diverged from what is in ClickHouse now | fix the structure in ClickHouse manually or wait for it to be resolved through DDL |
-| `REPL103` | a batch of rows was rejected for a reason in the table itself (missing column or table) | create the missing structure, then `replication resume` |
+| `REPL103` | a batch of rows was rejected for a reason in the table itself (missing column or table) | create the missing structure, then `replica start` |
 
 ## `SYNC` — resync / initial load mechanics
 
 | Code | Reason | Recoverable by autoresync? | What to do |
 |---|---|---|---|
-| `SYNC101` | the resync or load gave up: reading a chunk failed five times in a row with an error that does not go away by itself (an unavailable source does not count: the resync waits it out), it could not continue after a restart, or the table it was saved for is no longer replicated by the configuration (then the table is quarantined under either `on_replication_error`, kept aside until it is replicated again) | depends on the reason (see `recoverable` of the record) | `binwave tables resync` once more, after sorting out the reason; with `on_replication_error: stop` the resync is kept and replication stops: `binwave replication resume` (not for a table no longer replicated) |
+| `SYNC101` | the resync or load gave up: reading a chunk failed five times in a row with an error that does not go away by itself (an unavailable source does not count: the resync waits it out), it could not continue after a restart, or the table it was saved for is no longer replicated by the configuration (then the table is quarantined under either `on_replication_error`, kept aside until it is replicated again) | depends on the reason (see `recoverable` of the record) | `binwave snapshot resync` once more, after sorting out the reason; with `on_replication_error: stop` the resync is kept and replication stops: `binwave replica start` (not for a table no longer replicated) |
 | `SYNC102` | the shadow table disappeared — starting over | — | informational, nothing to do |
 | `SYNC103` | the structure changed while the service was not running — starting over | — | informational |
-| `SYNC104` | the shadow table could not be dropped, or its name is taken by a leftover or by a table binwave did not make, or a table carries the marker of a swap that was not finished | — | drop the table under the shadow name manually (`DROP TABLE`) if it is not needed, or rename it; remove a leftover marker (`ALTER TABLE ... MODIFY COMMENT ''`) once the table is the one to keep; then resync the table (`replication resume` when replication stopped) |
+| `SYNC104` | the shadow table could not be dropped, or its name is taken by a leftover or by a table binwave did not make, or a table carries the marker of a swap that was not finished | — | drop the table under the shadow name manually (`DROP TABLE`) if it is not needed, or rename it; remove a leftover marker (`ALTER TABLE ... MODIFY COMMENT ''`) once the table is the one to keep; then resync the table (`replica start` when replication stopped) |
 | `SYNC105` | DDL during a resync or initial load — progress is reset, starting over | — | informational, it will be retried automatically |
 | `SYNC201` | `tables.autoresync` started a resync by itself | — | informational |
 | `SYNC202` | `tables.autoresync` could not read or start — the table stays in quarantine | — | look at `tables list`, sort it out manually |
-| `SYNC203` | `tables.autoresync` ran out of attempts — the table stays in quarantine | — | `binwave tables resync` manually after the reason is fixed |
+| `SYNC203` | `tables.autoresync` ran out of attempts — the table stays in quarantine | — | `binwave snapshot resync` manually after the reason is fixed |
 
 ## `CTL` — control and operator commands
 
 | Code | Reason | What to do |
 |---|---|---|
-| `CTL101` | the control channel (`control.socket`) went down | `binwave replication`/`tables` work with the stored state directly until the channel is back up |
+| `CTL101` | the control channel (`control.socket`) went down | `binwave tables` works with the saved state directly until the channel is back up; `binwave replica` and `binwave snapshot` need the channel |
 | `CTL201` | a transaction was skipped by an operator command (`--skip-transactions`/`--gtid-next`) | informational — this was intended |
 
 ## `CFG` — configuration

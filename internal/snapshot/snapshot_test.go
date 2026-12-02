@@ -395,7 +395,7 @@ func TestFixedSizerIsStillBoundedByTheWeightOfAChunk(t *testing.T) {
 	}
 }
 
-// TestChunkSizeOverridesTheConfiguredSizeBothWays: `binwave replication chunk-size` wins over the
+// TestChunkSizeOverridesTheConfiguredSizeBothWays: `binwave snapshot chunk-size` wins over the
 // configuration while the reads run, in both directions, and takes effect on the next chunk.
 func TestChunkSizeOverridesTheConfiguredSizeBothWays(t *testing.T) {
 	override := NewChunkSize(0)

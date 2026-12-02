@@ -30,7 +30,7 @@ func TestBudgetKeepsTheCombinedSpeedUnderTheLimit(t *testing.T) {
 
 // TestZeroBudgetIsUnlimitedAndSetRateCanChangeIt: 0 means no limit, but the object still exists, so a
 // limit can be turned on later (SetLoadRate) without recreating it. A nil *Budget also accepts every
-// method, for callers (a `tables resync` job) that pass no budget at all.
+// method, for callers (a `snapshot resync` job) that pass no budget at all.
 func TestZeroBudgetIsUnlimitedAndSetRateCanChangeIt(t *testing.T) {
 	c := &clock{now: time.Unix(0, 0)}
 	b := NewBudget(0, c.Now, c.Sleep)

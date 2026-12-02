@@ -48,8 +48,8 @@ func TestResyncUnderLoadAndKillNine(t *testing.T) {
 	writing := make(chan struct{})
 	go func() { w.run(wctx); close(writing) }()
 
-	if out, code := binwaveCmd(t, "tables", "resync", "--config", cfg, "binwave.acct"); code != 0 || !strings.Contains(out, "resync begun") {
-		t.Fatalf("tables resync: exit %d\n%s", code, out)
+	if out, code := binwaveCmd(t, "snapshot", "resync", "--config", cfg, "binwave.acct"); code != 0 || !strings.Contains(out, "resync begun") {
+		t.Fatalf("snapshot resync: exit %d\n%s", code, out)
 	}
 
 	rng := rand.New(rand.NewSource(9))

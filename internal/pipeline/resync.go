@@ -26,7 +26,7 @@ import (
 // change of type MySQL converts by its own rules) catches up, and it is also how the initial load
 // (replication.initial_position: snapshot, on the first run) loads every table: the same mechanism,
 // for every table the catalog shows at that moment, distinguished only by checkpoint.Resync.InitialLoad
-// (which just says "don't hold a `tables resync` up behind this, and don't count it against the same
+// (which just says "don't hold a `snapshot resync` up behind this, and don't count it against the same
 // parallelism budget" — everything else, including giving up, is identical).
 //
 // The algorithm:
@@ -167,7 +167,7 @@ func (p *Pipeline) StartResync(ctx context.Context, table string) error {
 
 // SetLoadRate changes the combined speed limit of the initial load while it runs; 0 removes it. It
 // takes effect at once, for every table the load is currently reading, and does not affect a
-// `tables resync`, which the limit never applied to. It has no effect once the load has finished:
+// `snapshot resync`, which the limit never applied to. It has no effect once the load has finished:
 // nothing is left to pace.
 func (p *Pipeline) SetLoadRate(rowsPerSecond int) error {
 	if !p.running.Load() {
@@ -196,7 +196,7 @@ func (p *Pipeline) sizerOptions() snapshot.SizerOptions {
 
 // SetChunkSize changes the size of the chunks of every snapshot read while they run: rows rows in
 // every chunk, or adaptive sizing when rows is 0 or less, whatever the configuration says. Unlike the
-// rate limit, this applies to a `binwave tables resync` as well as to the initial load: it is a knob
+// rate limit, this applies to a `binwave snapshot resync` as well as to the initial load: it is a knob
 // for measuring a source, and readers living by different rules is what makes a measurement useless.
 // The bound on the weight of a chunk (replication.snapshot.chunk_max_bytes) still holds. Takes effect
 // on the next chunk of every table being read, and is not saved: after a restart the configuration
@@ -278,8 +278,8 @@ func (p *Pipeline) loading() bool {
 	return false
 }
 
-// resyncPublishEvery is how often the statuses of the resyncs are rebuilt for `binwave replication
-// status` and the metrics. The list holds an entry per registered resync — one per table of the
+// resyncPublishEvery is how often the statuses of the resyncs are rebuilt for `binwave replica status`
+// and the metrics. The list holds an entry per registered resync — one per table of the
 // source during the initial load — and every chunk read and every table finished changes it, so
 // rebuilding and sorting it each time is exactly the per-transaction cost that the indexes above
 // exist to avoid. A progress display does not need more than this.
@@ -454,7 +454,7 @@ func (p *Pipeline) resumeResyncs(ctx context.Context, pos checkpoint.Position) e
 }
 
 // resumeResync continues one resync after a restart. An entry from the initial load (InitialLoad) is
-// resumed exactly the same way as one from `tables resync`; the only difference is that it is not
+// resumed exactly the same way as one from `snapshot resync`; the only difference is that it is not
 // launched here if it would exceed replication.snapshot.parallelism — fillLoadSlots decides that,
 // once every entry has been registered.
 //
@@ -828,7 +828,7 @@ func (p *Pipeline) giveUpUnreplicated(ctx context.Context, st checkpoint.Resync)
 
 // restoreQuarantine puts a table back in quarantine after a resync (or an initial load) that gave up.
 // Recoverable is inherited from the job: if tables.autoresync started it, it gets to try again
-// (bounded, see autoresyncQuarantined); an operator's own `tables resync` failing is not silently
+// (bounded, see autoresyncQuarantined); an operator's own `snapshot resync` failing is not silently
 // retried.
 func (p *Pipeline) restoreQuarantine(st checkpoint.Resync, why string) {
 	p.quarantine(st.Table, errcode.SYNC101, gaveUpReason(st, why), st.Autoresync)
@@ -914,7 +914,7 @@ func (p *Pipeline) launch(ctx context.Context, job *resyncJob) error {
 	p.publishResyncs()
 	opts := snapshot.Options{Sizer: p.sizerOptions()}
 	if job.state.InitialLoad {
-		// Every table the initial load is reading at once shares one budget; a `tables resync` does not.
+		// Every table the initial load is reading at once shares one budget; a `snapshot resync` does not.
 		opts.Budget = p.loadBudget
 	}
 	opts.Resume = snapshot.Scope{Strategy: snapshot.Strategy(job.state.Strategy), Partition: job.state.Partition}
@@ -1025,7 +1025,7 @@ func (p *Pipeline) statusOf(j *resyncJob, pr snapshot.Progress) snapshot.Status 
 
 // fillLoadSlots starts initial-load resyncs that are waiting for a slot, up to
 // replication.snapshot.parallelism running at once: reading hundreds of tables in chunks at the same
-// time would overwhelm the source and ClickHouse alike. A `binwave tables resync` is not held to this:
+// time would overwhelm the source and ClickHouse alike. A `binwave snapshot resync` is not held to this:
 // an operator who asks for one does not expect it queued behind an unrelated initial load, so it is
 // always launched at once (see startResync).
 // It walks the waiting names, not every registered resync: with one entry per table of the source,
@@ -1345,7 +1345,7 @@ type resyncOrigin struct {
 	autoresync bool
 }
 
-// startResync begins the resync of a table: an operator's `tables resync`, or a table
+// startResync begins the resync of a table: an operator's `snapshot resync`, or a table
 // tables.autoresync began on its own — both origin.initialLoad false, always launched at once — or
 // one table of the initial load (origin.initialLoad true, launched once fillLoadSlots gives it a
 // slot: the only origin held to replication.snapshot.parallelism, since it is the only one that can
@@ -1623,7 +1623,7 @@ func (p *Pipeline) swapIn(ctx context.Context, job *resyncJob, exchanged bool) (
 	p.d.Observer.ResyncFinished(name, true)
 	if job.state.Autoresync {
 		// tables.autoresync fixed this on its own: visible in a metric even though nobody had to look,
-		// which is the whole point of counting it separately from an operator's own tables resync.
+		// which is the whole point of counting it separately from an operator's own snapshot resync.
 		p.d.Observer.AutoresyncResolved(name, true, p.autoresyncAttempts[name])
 		delete(p.autoresyncAttempts, name)
 	}
@@ -1802,7 +1802,7 @@ type restartJob struct {
 	quarantined string
 	restarts    int
 	// origin carries where the resync came from through the restart, so it is still an initial load
-	// or an autoresync (not held up behind an operator's `tables resync`, still sharing the rate
+	// or an autoresync (not held up behind an operator's `snapshot resync`, still sharing the rate
 	// budget if it is the initial load) the second time around.
 	origin resyncOrigin
 }

@@ -21,9 +21,9 @@ import (
 )
 
 // The initial load (replication.initial_position: snapshot) is the exact same mechanism as
-// `tables resync` (internal/pipeline/resync.go): a shadow table, a swap, giving up quarantines the
+// `snapshot resync` (internal/pipeline/resync.go): a shadow table, a swap, giving up quarantines the
 // table — everything the resync tests above already cover applies here unchanged.
-// checkpoint.Resync.InitialLoad only says "don't hold `tables resync` up behind this, and don't count
+// checkpoint.Resync.InitialLoad only says "don't hold `snapshot resync` up behind this, and don't count
 // it against the same parallelism budget". These tests exercise what is actually specific to the
 // initial load: deciding which tables it covers at the very first start, and that parallelism limit.
 
@@ -208,7 +208,7 @@ func TestFillLoadSlotsRespectsParallelism(t *testing.T) {
 	}
 }
 
-// TestATablesResyncIsNotHeldUpBehindTheInitialLoad: an operator's `tables resync` starts at once even
+// TestATablesResyncIsNotHeldUpBehindTheInitialLoad: an operator's `snapshot resync` starts at once even
 // while every parallelism slot is taken by the initial load — it is not queued behind work the operator
 // did not ask for.
 func TestATablesResyncIsNotHeldUpBehindTheInitialLoad(t *testing.T) {
@@ -495,7 +495,7 @@ func TestResumeResyncsReportsProgressPeriodicallyAndTouchesProgress(t *testing.T
 }
 
 // TestInitialLoadThatGivesUpIsQuarantinedLikeAResync: giving up an initial load is no different from
-// giving up a `tables resync` — the table is quarantined, because nobody has ever seen it complete.
+// giving up a `snapshot resync` — the table is quarantined, because nobody has ever seen it complete.
 // This drives takeChunks directly, without the real retry delay a failing reader goroutine would cost.
 func TestInitialLoadThatGivesUpIsQuarantinedLikeAResync(t *testing.T) {
 	h := newHarness(t)

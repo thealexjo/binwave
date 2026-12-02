@@ -1,8 +1,8 @@
-// Package control is the channel an operator uses to talk to a running service: pause and
-// resume replication, ask for the status, list and release quarantined tables. It is HTTP with
-// JSON over a Unix socket that only the service's user can use, so nothing is exposed to the
-// network and no authentication is needed. The commands of `binwave replication` and
-// `binwave tables` are its client.
+// Package control is the channel an operator uses to talk to a running service: stop and
+// start replication, ask for the status, list and release quarantined tables, resync them. It is
+// HTTP with JSON over a Unix socket that only the service's user can use, so nothing is exposed to
+// the network and no authentication is needed. The commands of `binwave replica`,
+// `binwave snapshot` and `binwave tables` are its client.
 package control
 
 import (
@@ -38,7 +38,7 @@ type Backend interface {
 	SnapshotRate(ctx context.Context, rowsPerSecond int) error
 	// ChunkSize fixes how many rows a chunk of a snapshot read asks for, while the reads run; 0 or
 	// less returns to adaptive sizing. Unlike SnapshotRate it applies to every snapshot read, a
-	// `tables resync` included, and it is not saved either.
+	// `snapshot resync` included, and it is not saved either.
 	ChunkSize(ctx context.Context, rows int) error
 }
 

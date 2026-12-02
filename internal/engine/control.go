@@ -61,7 +61,7 @@ func (b *controlBackend) Resume(_ context.Context, req control.ResumeRequest) er
 		// nobody has looked at would lose data quietly.
 		if !state.Paused {
 			return errors.New("replication is running: transactions are skipped only after it has failed or been paused, " +
-				"when `binwave replication status` shows what is being skipped")
+				"when `binwave replica status` shows what is being skipped")
 		}
 		if state.Failure != nil && !state.Failure.Skippable() {
 			return fmt.Errorf("the failure is at the write of buffered rows of %s, which belong to no single transaction, so there is nothing to skip: "+

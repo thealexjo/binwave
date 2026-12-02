@@ -93,7 +93,7 @@ const (
 // Control configures the channel an operator uses to talk to a running service.
 type Control struct {
 	// Socket is the path of the Unix socket the service listens on for the commands of
-	// `binwave replication` and `binwave tables`. The socket is private to the service's user.
+	// `binwave replica`, `binwave snapshot` and `binwave tables`. The socket is private to the service's user.
 	// The default is /run/binwave/binwave.sock, the RuntimeDirectory of binwave.service; without
 	// that directory the service runs with no channel.
 	Socket string `yaml:"socket"`
@@ -103,24 +103,24 @@ type Control struct {
 type Replication struct {
 	// Autostart says whether replication starts by itself when the process starts, like MySQL
 	// without skip_replica_start. With false the service comes up and checks both databases but
-	// reads nothing until `binwave replication resume`. Nil means the default, true.
+	// reads nothing until `binwave replica start`. Nil means the default, true.
 	Autostart       *bool           `yaml:"autostart"`
 	InitialPosition InitialPosition `yaml:"initial_position"`
 	// GTID is the executed GTID set to start after; used only with initial_position: gtid.
 	GTID string `yaml:"gtid"`
 	// Snapshot tunes how the initial load (initial_position: snapshot) reads the source; it is also
-	// what a resync of a table (`binwave tables resync`) reads through.
+	// what a resync of a table (`binwave snapshot resync`) reads through.
 	Snapshot Snapshot `yaml:"snapshot"`
 }
 
 // Snapshot controls how many tables are read in chunks at once, and how fast, for the initial load.
 type Snapshot struct {
 	// Parallelism is how many tables the initial load reads in chunks at the same time. A table
-	// being resynchronized on its own (`binwave tables resync`) is not held to this: an operator who
+	// being resynchronized on its own (`binwave snapshot resync`) is not held to this: an operator who
 	// asks for one does not expect it queued behind an unrelated initial load.
 	Parallelism int `yaml:"parallelism"`
 	// MaxRowsPerSecond limits the combined speed of every table the initial load is reading at once,
-	// averaged from when it started; 0 is unlimited. It does not apply to `binwave tables resync`.
+	// averaged from when it started; 0 is unlimited. It does not apply to `binwave snapshot resync`.
 	MaxRowsPerSecond int `yaml:"max_rows_per_second"`
 	// ChunkSize is how many rows one chunk of a snapshot read asks for: the size of every chunk when
 	// AdaptiveChunks is off, and the size of the first one when it is on.
@@ -205,7 +205,7 @@ type Tables struct {
 	// the storage engine and never writes them to the binlog, so ClickHouse keeps the child rows
 	// the source has already deleted or changed.
 	ForeignKeyCascades CascadePolicy `yaml:"foreign_key_cascades"`
-	// Autoresync resynchronizes a quarantined table by itself (binwave tables resync, without an
+	// Autoresync resynchronizes a quarantined table by itself (binwave snapshot resync, without an
 	// operator) when its reason is one a resync fixes on its own: a resync rereads the table from the
 	// structure it has now, so it needs no guessing about what a schema statement's own reasoning
 	// would have been for existing rows. It never touches a table quarantined for a reason a resync

@@ -260,8 +260,8 @@ func TestASourceRestartDuringAResync(t *testing.T) {
 	bulkAccounts(t, st, 200000) // through the stream: the table is replicated before the resync
 	st.waitConvergedSupervised(sup, accounts)
 
-	if out, code := binwaveCmd(t, "tables", "resync", "--config", cfg, "binwave.acct"); code != 0 {
-		t.Fatalf("tables resync: exit %d\n%s", code, out)
+	if out, code := binwaveCmd(t, "snapshot", "resync", "--config", cfg, "binwave.acct"); code != 0 {
+		t.Fatalf("snapshot resync: exit %d\n%s", code, out)
 	}
 	eventually(t, time.Minute, "the resync to be reading", func() (bool, string) {
 		v, err := st.metric("binwave_resyncing_tables")
@@ -297,8 +297,8 @@ func TestAClickHouseRestartDuringAResync(t *testing.T) {
 	bulkAccounts(t, st, 200000) // through the stream: the table is replicated before the resync
 	st.waitConvergedSupervised(sup, accounts)
 
-	if out, code := binwaveCmd(t, "tables", "resync", "--config", cfg, "binwave.acct"); code != 0 {
-		t.Fatalf("tables resync: exit %d\n%s", code, out)
+	if out, code := binwaveCmd(t, "snapshot", "resync", "--config", cfg, "binwave.acct"); code != 0 {
+		t.Fatalf("snapshot resync: exit %d\n%s", code, out)
 	}
 	eventually(t, time.Minute, "the resync to be reading", func() (bool, string) {
 		v, err := st.metric("binwave_resyncing_tables")

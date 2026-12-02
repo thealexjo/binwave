@@ -43,7 +43,7 @@ type Status struct {
 	// table waits until they are done.
 	Rebuilding []string `json:"rebuilding"`
 	// Resyncing lists the resyncs worth naming one by one: the ones an operator asked for
-	// (binwave tables resync, tables.autoresync) and the tables of the initial load that are being
+	// (binwave snapshot resync, tables.autoresync) and the tables of the initial load that are being
 	// read right now. The tables of the initial load that are only waiting are counted in
 	// InitialLoad instead: a source with thousands of tables would otherwise make a list nobody can
 	// read, and a status document of megabytes.

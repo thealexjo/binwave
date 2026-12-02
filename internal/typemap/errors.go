@@ -25,7 +25,7 @@ const maxValueRepr = 128
 // the metrics port serves, and a value of a row may be personal data. The reason and the value
 // are Detail, which only the operator's own status command shows.
 func (e *ConversionError) Error() string {
-	return fmt.Sprintf("convert %s.%s (%s → %s): the value cannot be converted (the reason and the value are shown by `binwave replication status`)",
+	return fmt.Sprintf("convert %s.%s (%s → %s): the value cannot be converted (the reason and the value are shown by `binwave replica status`)",
 		e.Table, e.Column, e.SourceType, e.TargetType)
 }
 

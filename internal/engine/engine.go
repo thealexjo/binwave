@@ -87,7 +87,7 @@ func New(cfg *config.Config, log *slog.Logger, opts ...Option) *Engine {
 // retry.startup_budget. Problems that a restart cannot fix are returned as *app.ConfigError.
 func (e *Engine) Run(ctx context.Context, hooks app.Hooks) error {
 	// The control channel exists from the first moment, like the observability server, so that
-	// `binwave replication status` answers "starting" instead of "not running".
+	// `binwave replica status` answers "starting" instead of "not running".
 	stop, err := e.serveControl()
 	if err != nil {
 		return err
@@ -138,7 +138,7 @@ func (e *Engine) run(ctx context.Context, hooks app.Hooks) error {
 		IdlePeriod:      idlePeriod(time.Duration(cfg.Buffer.FlushInterval)),
 		HeartbeatPeriod: time.Duration(cfg.Source.MySQL.HeartbeatPeriod),
 		OnReconnect:     onReconnect,
-		// A little slack over the initial load's own parallelism, for a `tables resync` alongside it.
+		// A little slack over the initial load's own parallelism, for a `snapshot resync` alongside it.
 		SnapshotPoolSize: cfg.Replication.Snapshot.Parallelism + 2,
 	}, e.log)
 	if err := src.Open(ctx); err != nil {

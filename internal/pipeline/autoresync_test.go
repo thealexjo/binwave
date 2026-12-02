@@ -50,7 +50,7 @@ func TestAutoresyncFixesAGeneratedColumnOnItsOwn(t *testing.T) {
 }
 
 // TestStartResyncRefusesAStructureAheadOfTheStreamButNotForAQuarantinedTable: an operator's
-// `tables resync` of a table that is not quarantined is refused when the source's current structure
+// `snapshot resync` of a table that is not quarantined is refused when the source's current structure
 // is not what the stream has processed yet (a DDL statement it has not reached). The same check must
 // not block a table that IS quarantined: it is quarantined exactly because the stream already
 // reached and failed on that statement, so its stale registry entry does not mean the stream is

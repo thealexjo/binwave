@@ -1,11 +1,11 @@
 // Package failure describes a replication failure for the operator: which transaction, which
 // statement or row, and why. It is the one type that the pipeline fills, the status of the service
-// carries, and the commands of `binwave replication` print, so that a failure can be debugged and,
+// carries, and the commands of `binwave replica` print, so that a failure can be debugged and,
 // when the operator decides so, skipped.
 //
 // The values of a row can be personal data. Logs, /status on the metrics port and error messages
 // carry the Redacted form, which names the key columns and no value; the whole form is only
-// served on the control socket, which belongs to the service's user, to `binwave replication status`.
+// served on the control socket, which belongs to the service's user, to `binwave replica status`.
 package failure
 
 import "time"

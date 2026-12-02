@@ -77,8 +77,8 @@ if ! waiting; then
 fi
 
 # The commands reach the service on the default socket, as with docker exec on a host.
-if ! status="$(docker exec "$container" /usr/local/bin/binwave replication status 2>&1)" || ! grep -q '^state:' <<<"$status"; then
-	echo "binwave replication status did not reach the service in the container:" >&2
+if ! status="$(docker exec "$container" /usr/local/bin/binwave replica status 2>&1)" || ! grep -q '^state:' <<<"$status"; then
+	echo "binwave replica status did not reach the service in the container:" >&2
 	echo "$status" >&2
 	exit 1
 fi

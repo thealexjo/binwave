@@ -16,8 +16,8 @@ import (
 
 // FailedError is a failure of replication that restarting does not fix and that the operator has
 // to decide about: a change that ClickHouse cannot take, a state that contradicts the source. The
-// engine does not exit on it: the service stays up in the state failed, `binwave replication
-// status` describes the failure, and `binwave replication resume` tries again, or skips the
+// engine does not exit on it: the service stays up in the state failed, `binwave replica status`
+// describes the failure, and `binwave replica start` tries again, or skips the
 // transaction with --skip-transactions or --gtid-next. Failures of the infrastructure (an
 // unreachable database, an overloaded ClickHouse) are not FailedError: they are retried, and
 // what cannot be retried ends the process, which the service manager restarts.

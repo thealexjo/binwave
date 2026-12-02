@@ -38,12 +38,13 @@ var defaultConfigPath = "/etc/binwave/config.yaml"
 const usage = `Usage: binwave <command> [flags]
 
 Commands:
-  run          Replicate MySQL changes into ClickHouse until stopped
-  check        Validate a configuration file; with --connect, also check both databases
-  replication  Pause, resume or show the replication of a running service
-  tables       List the quarantined tables (list), release them (release <table>...) or read them again (resync <table>...)
-  version      Print build information
-  help         Show this help
+  run       Replicate MySQL changes into ClickHouse until stopped
+  check     Validate a configuration file; with --connect, also check both databases
+  replica   Show, start or stop the replication of a running service
+  snapshot  Read tables again from the source (resync), or tune the reads while they run (rate, chunk-size)
+  tables    List the quarantined tables (list) or release them (release <table>...)
+  version   Print build information
+  help      Show this help
 
 Run 'binwave <command> -h' for command flags.
 `
@@ -68,13 +69,19 @@ func runWith(ctx context.Context, args []string, stdout, stderr io.Writer, deps 
 		return exitUsage
 	}
 
+	args = inNewForm(args, stderr)
 	switch args[0] {
 	case "run":
 		return runRun(ctx, args[1:], stderr, deps)
 	case "check":
 		return runCheck(ctx, args[1:], stdout, stderr, deps)
+	case "replica":
+		return runReplica(ctx, args[1:], stdout, stderr, deps)
+	case "snapshot":
+		return runSnapshot(ctx, args[1:], stdout, stderr, deps)
 	case "replication":
-		return runReplication(ctx, args[1:], stdout, stderr, deps)
+		fmt.Fprint(stderr, oldReplicationUsage)
+		return exitUsage
 	case "tables":
 		return runTables(ctx, args[1:], stdout, stderr, deps)
 	case "version":
@@ -108,7 +115,7 @@ func printVersion(w io.Writer) {
 }
 
 // parseFlags parses the flags of fs wherever they are among the positional arguments, as in
-// "tables resync shop.orders --config FILE", and returns the positional ones; after "--" every
+// "snapshot resync shop.orders --config FILE", and returns the positional ones; after "--" every
 // argument is positional.
 func parseFlags(fs *flag.FlagSet, args []string) ([]string, error) {
 	var positional []string

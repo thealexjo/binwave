@@ -12,9 +12,9 @@ import (
 
 // Resync is a table that is being read again from the source, chunk by chunk, into a shadow table next
 // to the stream of its changes, which replaces the table when the read is complete: either one asked
-// for by the operator (`binwave tables resync`), or one of the initial load of a table on the first run
+// for by the operator (`binwave snapshot resync`), or one of the initial load of a table on the first run
 // (replication.initial_position: snapshot, InitialLoad), which uses the exact same mechanism for every
-// table the catalog shows at that moment — InitialLoad only says "don't hold a `tables resync` up
+// table the catalog shows at that moment — InitialLoad only says "don't hold a `snapshot resync` up
 // behind this, and don't count it against the same parallelism budget". The record is saved together
 // with the position, so a restart continues where the read stopped.
 type Resync struct {
@@ -61,7 +61,7 @@ type Resync struct {
 	Restarts int       `json:"restarts,omitempty"`
 	Started  time.Time `json:"started"`
 	// InitialLoad marks a resync that the initial load began (replication.initial_position: snapshot),
-	// as opposed to one the operator asked for with `binwave tables resync`. It changes nothing about
+	// as opposed to one the operator asked for with `binwave snapshot resync`. It changes nothing about
 	// how the resync itself works, only how the pipeline schedules it: see internal/pipeline/resync.go.
 	InitialLoad bool `json:"initial_load,omitempty"`
 	// Autoresync marks a resync that tables.autoresync began on its own, from a quarantine whose

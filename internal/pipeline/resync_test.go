@@ -648,7 +648,7 @@ func TestTheConfiguredChunkSizeIsWhatTheSourceIsAskedFor(t *testing.T) {
 	}
 }
 
-// TestSetChunkSizeChangesWhatTheSourceIsAskedForWhileItReads: `binwave replication chunk-size` takes
+// TestSetChunkSizeChangesWhatTheSourceIsAskedForWhileItReads: `binwave snapshot chunk-size` takes
 // effect on the next chunk of a read that is already running, and says so when nothing is running.
 func TestSetChunkSizeChangesWhatTheSourceIsAskedForWhileItReads(t *testing.T) {
 	items := itemsTable()

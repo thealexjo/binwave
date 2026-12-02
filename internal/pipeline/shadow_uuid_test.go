@@ -207,7 +207,7 @@ func TestAResyncBegunAgainByAStatementMakesItsShadowTableWithTheUUIDSavedBeforeI
 	if len(created) != 2 || created[0] == created[1] {
 		t.Fatalf("shadow tables made with %v, want two of two UUIDs", created)
 	}
-	// The first is made before the resync is saved at all (a tables resync); the one it begins again with
+	// The first is made before the resync is saved at all (a snapshot resync); the one it begins again with
 	// is saved, pending, before.
 	for _, m := range (*made)[1:] {
 		if m.uuid == created[1] && m.saved != m.uuid {

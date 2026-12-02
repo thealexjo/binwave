@@ -110,7 +110,7 @@ func planKey(cfg *config.Config, source ddl.Name, shape chsink.TableShape, req *
 			// Unlike the other refusals in this function, a resync fixes this on its own: it converts
 			// against the type the column is now, not against what an ALTER's own arithmetic would be.
 			return nil, &chsink.TableError{Table: name, Err: fmt.Errorf(
-				"ALTER TABLE %s: column %s changes from %s to %s: %s; the table is set aside until it is resynchronized (binwave tables resync)",
+				"ALTER TABLE %s: column %s changes from %s to %s: %s; the table is set aside until it is resynchronized (binwave snapshot resync)",
 				name, m.Name, current, m.Type, conv.Reason), Recoverable: true}
 		case conv.Action == chsink.ActionNothing:
 			keepModify = append(keepModify, m) // the comment that says what the column is now still changes

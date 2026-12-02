@@ -785,7 +785,7 @@ func TestASavedResyncOfATableTheConfigurationNoLongerReplicatesIsGivenUp(t *test
 		stage    func(*checkpoint.Resync)
 		swapped  bool // the exchange was made before the restart, its end not saved
 		policy   config.ReplicationErrorPolicy
-		operator bool // tables resync of a table that was not quarantined, not an autoresync
+		operator bool // snapshot resync of a table that was not quarantined, not an autoresync
 	}{
 		{name: "reading", stage: reading},
 		{name: "read in full", stage: func(e *checkpoint.Resync) { e.Rows, e.Done, e.Final = 1, true, fence(1) }},

@@ -62,7 +62,7 @@ func TestQuarantineLogLineIsShortAndDoesNotRepeatTheTableName(t *testing.T) {
 		t.Errorf("log line = %q, the table name must appear exactly once, not repeated in the detail", line)
 	}
 	// The old, paragraph-length message must be gone.
-	if strings.Contains(line, "resynchronized (binwave tables resync)") {
+	if strings.Contains(line, "resynchronized (binwave snapshot resync)") {
 		t.Errorf("log line = %q, the explanation belongs in docs/reference/error-codes.md, not repeated on every line", line)
 	}
 }

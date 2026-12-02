@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"strconv"
 	"strings"
 	"time"
 
@@ -20,37 +19,25 @@ import (
 	"github.com/thealexjo/binwave/internal/termstyle"
 )
 
-const replicationUsage = `Usage: binwave replication <pause|resume|status|snapshot-rate|chunk-size> [--config FILE] [--skip-transactions N] [--gtid-next GTID]
+const replicaUsage = `Usage: binwave replica <status|start|stop> [--config FILE] [--skip-transactions N] [--gtid-next GTID]
 
   --config defaults to /etc/binwave/config.yaml.
 
-  pause     Stop replication: buffers are written, the position is saved and the binlog stream is
-            closed. The service stays up (health and metrics answer) and reads nothing until resume.
-            The source keeps its binary logs, so nothing is lost; do not pause for longer than the
-            source keeps them (binlog_expire_logs_seconds).
-  resume    Start replication again from the saved position. After a failure it tries the failed
+  status    Show the state of the running service. After a failure it shows which transaction
+            failed, what it was doing (statement, or table, operation and the key of the row,
+            with its values: they can be personal data) and why.
+  start     Start replication again from the saved position. After a failure it tries the failed
             transaction once more; --skip-transactions N drops the next N transactions, starting
             with the failed one (like MySQL's sql_replica_skip_counter), and --gtid-next UUID:N
             (UUID:TAG:N for a tagged GTID) drops the transaction with that GTID (like the empty
             transaction injected with SET GTID_NEXT). A skipped transaction is NOT applied to
-            ClickHouse. Skipping is possible only while replication is stopped by a failure or a
-            pause.
-  status    Show the state of the running service. After a failure it shows which transaction
-            failed, what it was doing (statement, or table, operation and the key of the row,
-            with its values: they can be personal data) and why.
-  snapshot-rate N|unlimited
-            Change the combined speed limit of the initial load while it runs (rows/s across every
-            table it is reading at once); it does not affect "tables resync". Takes effect at once
-            and is not saved: after a restart the limit is replication.snapshot.max_rows_per_second
-            again. No effect once the initial load has finished.
-  chunk-size N|adaptive
-            Change how many rows one chunk of a snapshot read asks for: N rows in every chunk, or
-            adaptive to size each chunk from how long the ones before it took. Unlike snapshot-rate
-            this applies to every snapshot read, a "tables resync" included, and it overrides
-            replication.snapshot.chunk_size and adaptive_chunks. The bound on the weight of a chunk
-            (replication.snapshot.chunk_max_bytes) still holds, so a table with very wide rows can
-            still get smaller chunks than asked. Takes effect on the next chunk of every table being
-            read and is not saved: after a restart the configuration decides again.
+            ClickHouse. Skipping is possible only while replication is stopped, by a failure or
+            by stop.
+  stop      Stop replication: buffers are written, the position is saved and the binlog stream is
+            closed. The service stays up (health and metrics answer) and reads nothing until start.
+            Like MySQL's STOP REPLICA, it is not kept across a restart of the service
+            (replication.autostart: false is). The source keeps its binary logs, so nothing is
+            lost; do not stop for longer than the source keeps them (binlog_expire_logs_seconds).
 
 The commands talk to a running service over its Unix socket: control.socket of the configuration,
 /run/binwave/binwave.sock by default. Nothing else of the configuration is read, so the secrets the
@@ -69,126 +56,94 @@ type controlClient interface {
 	Resync(ctx context.Context, tables []string) ([]control.ResyncResult, error)
 }
 
-// replicationSubcommands are the commands `binwave replication` takes.
-var replicationSubcommands = map[string]bool{
-	"pause": true, "resume": true, "status": true, "snapshot-rate": true, "chunk-size": true,
-}
+// replicaSubcommands are the commands `binwave replica` takes.
+var replicaSubcommands = map[string]bool{"status": true, "start": true, "stop": true}
 
-// runReplication implements `binwave replication`.
-func runReplication(ctx context.Context, args []string, stdout, stderr io.Writer, deps runDeps) int {
-	if len(args) == 0 || !replicationSubcommands[args[0]] {
-		fmt.Fprint(stderr, replicationUsage)
+// runReplica implements `binwave replica`.
+func runReplica(ctx context.Context, args []string, stdout, stderr io.Writer, deps runDeps) int {
+	if len(args) == 0 || !replicaSubcommands[args[0]] {
+		fmt.Fprint(stderr, replicaUsage)
 		return exitUsage
 	}
 	sub := args[0]
+	name := "binwave replica " + sub
 
-	fs := flag.NewFlagSet("replication "+sub, flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	configPath := fs.String("config", defaultConfigPath, "path to the configuration file")
 	var req control.ResumeRequest
-	if sub == "resume" {
-		fs.IntVar(&req.SkipTransactions, "skip-transactions", 0, "skip this many transactions, starting with the failed one")
-		fs.StringVar(&req.GTIDNext, "gtid-next", "", "skip the transaction with this GTID (uuid:sequence or uuid:tag:sequence)")
-	}
-	positional, err := parseFlags(fs, args[1:])
-	if err != nil {
-		if errors.Is(err, flag.ErrHelp) {
-			return exitOK
+	fs, configPath, positional, code := parseControlFlags(name, args[1:], stderr, func(fs *flag.FlagSet) {
+		if sub == "start" {
+			fs.IntVar(&req.SkipTransactions, "skip-transactions", 0, "skip this many transactions, starting with the failed one")
+			fs.StringVar(&req.GTIDNext, "gtid-next", "", "skip the transaction with this GTID (uuid:sequence or uuid:tag:sequence)")
 		}
+	})
+	if fs == nil {
+		return code
+	}
+	if len(positional) > 0 {
+		fmt.Fprintf(stderr, "%s: no positional arguments are accepted\n", name)
 		return exitUsage
 	}
-	if *configPath == "" {
-		fmt.Fprintf(stderr, "binwave replication %s: --config must not be empty\n", sub)
-		return exitUsage
+	c, code := dialControl(name, configPath, stderr, deps)
+	if c == nil {
+		return code
 	}
-	wantPositional := sub == "snapshot-rate" || sub == "chunk-size"
-	if (wantPositional && len(positional) != 1) || (!wantPositional && len(positional) > 0) {
-		switch sub {
-		case "snapshot-rate":
-			fmt.Fprintln(stderr, "binwave replication snapshot-rate: takes exactly one argument, N or unlimited")
-		case "chunk-size":
-			fmt.Fprintln(stderr, "binwave replication chunk-size: takes exactly one argument, N or adaptive")
-		default:
-			fmt.Fprintf(stderr, "binwave replication %s: no positional arguments are accepted\n", sub)
-		}
-		return exitUsage
-	}
-	var snapshotRate int
-	if sub == "snapshot-rate" {
-		arg := positional[0]
-		if arg == "unlimited" {
-			snapshotRate = 0
-		} else {
-			n, err := strconv.Atoi(arg)
-			if err != nil || n < 0 {
-				fmt.Fprintf(stderr, "binwave replication snapshot-rate: %q must be a non-negative number of rows per second, or unlimited\n", arg)
-				return exitUsage
-			}
-			snapshotRate = n
-		}
-	}
-	// 0 is adaptive sizing: the size of a chunk is at least one row, so it is not a size.
-	var chunkSize int
-	if sub == "chunk-size" {
-		arg := positional[0]
-		if arg != "adaptive" {
-			n, err := strconv.Atoi(arg)
-			if err != nil || n < 1 {
-				fmt.Fprintf(stderr, "binwave replication chunk-size: %q must be a number of rows of at least 1, or adaptive\n", arg)
-				return exitUsage
-			}
-			chunkSize = n
-		}
-	}
-
-	socket, err := config.ControlSocket(*configPath)
-	if err != nil {
-		fmt.Fprintf(stderr, "binwave replication %s: %v\n", sub, err)
-		return exitConfig
-	}
-	c := deps.newControl(socket)
 	again := repeatFlags(fs, "config")
 
 	switch sub {
-	case "pause":
+	case "stop":
 		if err := c.Pause(ctx); err != nil {
-			return replicationFailure(stderr, sub, err)
+			return controlFailure(stderr, name, err)
 		}
-		fmt.Fprintf(stdout, "replication is paused. The service is up and reads nothing; `binwave replication resume%s` starts it again from the saved position.\n", again)
-	case "resume":
+		fmt.Fprintf(stdout, "replication is paused. The service is up and reads nothing; `binwave replica start%s` starts it again from the saved position.\n", again)
+	case "start":
 		if err := c.Resume(ctx, req); err != nil {
-			return replicationFailure(stderr, sub, err)
+			return controlFailure(stderr, name, err)
 		}
 		if req.Skips() {
 			fmt.Fprintln(stdout, "the transactions are skipped: their changes are NOT applied to ClickHouse.")
 		}
-		fmt.Fprintf(stdout, "replication resumes from the saved position; `binwave replication status%s` shows when it runs.\n", again)
-	case "snapshot-rate":
-		if err := c.SnapshotRate(ctx, snapshotRate); err != nil {
-			return replicationFailure(stderr, sub, err)
-		}
-		if snapshotRate == 0 {
-			fmt.Fprintln(stdout, "the initial load's rate limit is removed.")
-		} else {
-			fmt.Fprintf(stdout, "the initial load's combined rate limit is now %d rows/s.\n", snapshotRate)
-		}
-	case "chunk-size":
-		if err := c.ChunkSize(ctx, chunkSize); err != nil {
-			return replicationFailure(stderr, sub, err)
-		}
-		if chunkSize == 0 {
-			fmt.Fprintln(stdout, "the size of the chunks of snapshot reads follows how long they take again.")
-		} else {
-			fmt.Fprintf(stdout, "every chunk of a snapshot read now asks for %d rows (the bound on its weight still holds).\n", chunkSize)
-		}
+		fmt.Fprintf(stdout, "replication resumes from the saved position; `binwave replica status%s` shows when it runs.\n", again)
 	default:
 		st, err := c.Status(ctx)
 		if err != nil {
-			return replicationFailure(stderr, sub, err)
+			return controlFailure(stderr, name, err)
 		}
 		printStatus(stdout, st, again)
 	}
 	return exitOK
+}
+
+// parseControlFlags parses the flags of a command that talks to the control socket: --config, and those
+// extra adds. A nil FlagSet ends the command with the code: the help was asked for, or a flag is wrong.
+func parseControlFlags(name string, args []string, stderr io.Writer, extra func(*flag.FlagSet)) (*flag.FlagSet, string, []string, int) {
+	fs := flag.NewFlagSet(strings.TrimPrefix(name, "binwave "), flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	configPath := fs.String("config", defaultConfigPath, "path to the configuration file")
+	if extra != nil {
+		extra(fs)
+	}
+	positional, err := parseFlags(fs, args)
+	if err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil, "", nil, exitOK
+		}
+		return nil, "", nil, exitUsage
+	}
+	if *configPath == "" {
+		fmt.Fprintf(stderr, "%s: --config must not be empty\n", name)
+		return nil, "", nil, exitUsage
+	}
+	return fs, *configPath, positional, exitOK
+}
+
+// dialControl makes the client of the control socket the configuration names; nil ends the command
+// with the code.
+func dialControl(name, configPath string, stderr io.Writer, deps runDeps) (controlClient, int) {
+	socket, err := config.ControlSocket(configPath)
+	if err != nil {
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
+		return nil, exitConfig
+	}
+	return deps.newControl(socket), exitOK
 }
 
 // describeResync is one line about a running resync.
@@ -309,14 +264,15 @@ func describeResync(ts termstyle.Style, r snapshot.Status) string {
 	return describeRead(ts, r)
 }
 
-func replicationFailure(stderr io.Writer, sub string, err error) int {
+// controlFailure reports a call of the control socket that failed.
+func controlFailure(stderr io.Writer, name string, err error) int {
 	switch {
 	case errors.Is(err, control.ErrNotRunning):
-		fmt.Fprintf(stderr, "binwave replication %s: %v. Is the service running?\n", sub, err)
+		fmt.Fprintf(stderr, "%s: %v. Is the service running?\n", name, err)
 	case errors.Is(err, control.ErrStarting):
-		fmt.Fprintf(stderr, "binwave replication %s: %v; try again in a moment\n", sub, err)
+		fmt.Fprintf(stderr, "%s: %v; try again in a moment\n", name, err)
 	default:
-		fmt.Fprintf(stderr, "binwave replication %s: %v\n", sub, err)
+		fmt.Fprintf(stderr, "%s: %v\n", name, err)
 	}
 	return exitError
 }
@@ -416,14 +372,14 @@ func printFailure(w io.Writer, st observability.Status, again string) {
 	if f.Detail != "" {
 		fmt.Fprintf(w, "detail:       %s\n", f.Detail)
 	}
-	hints := [][2]string{{"binwave replication resume" + again, "try again, after the cause is fixed"}}
+	hints := [][2]string{{"binwave replica start" + again, "try again, after the cause is fixed"}}
 	if f.Kind == failinfo.KindResync {
 		hints = append(hints, [2]string{"set tables.on_replication_error: quarantine", "and restart: the resync is given up and the table quarantined"})
 	}
 	if f.Skippable() {
 		hints = append(hints,
-			[2]string{"binwave replication resume --skip-transactions 1" + again, "skip this transaction: its changes are NOT applied to ClickHouse"},
-			[2]string{"binwave replication resume --gtid-next " + f.GTID + again, "the same, naming the transaction"})
+			[2]string{"binwave replica start --skip-transactions 1" + again, "skip this transaction: its changes are NOT applied to ClickHouse"},
+			[2]string{"binwave replica start --gtid-next " + f.GTID + again, "the same, naming the transaction"})
 	}
 	width := 0
 	for _, h := range hints {

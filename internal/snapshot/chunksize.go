@@ -3,7 +3,7 @@ package snapshot
 import "sync/atomic"
 
 // ChunkSize is the size of a chunk, shared by every Reader and changeable while they read
-// (`binwave replication chunk-size`, Pipeline.SetChunkSize). A Reader asks it on every chunk, so a
+// (`binwave snapshot chunk-size`, Pipeline.SetChunkSize). A Reader asks it on every chunk, so a
 // change takes effect at once, including on the tables that are already being read.
 //
 // Its zero value, and NewChunkSize(0), mean "whatever the configuration says": the Sizer then adapts

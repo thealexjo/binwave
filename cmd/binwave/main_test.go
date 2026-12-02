@@ -104,11 +104,11 @@ func TestCommandsUseTheDefaultConfigPathWhenConfigIsOmitted(t *testing.T) {
 		}
 	})
 
-	t.Run("replication status", func(t *testing.T) {
+	t.Run("replica status", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
 		// validConfig has no control.socket, so this ends in exitConfig, not exitOK — the point
 		// here is only that it is not exitUsage, i.e. --config was not treated as missing.
-		code := runWith(context.Background(), []string{"replication", "status"}, &stdout, &stderr, controlDeps(&fakeControl{}))
+		code := runWith(context.Background(), []string{"replica", "status"}, &stdout, &stderr, controlDeps(&fakeControl{}))
 		if code == exitUsage {
 			t.Errorf("exit code = %d (usage), want the default config path to be used; stderr: %s", code, stderr.String())
 		}

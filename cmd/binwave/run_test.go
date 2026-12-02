@@ -452,22 +452,22 @@ func controlDeps(f *fakeControl) runDeps {
 // controlConfig is a valid configuration with a control socket.
 const controlConfig = validConfig + "control: {socket: /tmp/binwave-test.sock}\n"
 
-func TestReplicationCommandsReachTheService(t *testing.T) {
+func TestReplicaCommandsReachTheService(t *testing.T) {
 	cfg := writeConfig(t, controlConfig)
-	for sub, want := range map[string]string{"pause": "replication is paused", "resume": "resumes from the saved position"} {
+	for sub, want := range map[string][2]string{"stop": {"pause", "replication is paused"}, "start": {"resume", "resumes from the saved position"}} {
 		f := &fakeControl{}
 		var stdout, stderr bytes.Buffer
 
-		code := runWith(context.Background(), []string{"replication", sub, "--config", cfg}, &stdout, &stderr, controlDeps(f))
+		code := runWith(context.Background(), []string{"replica", sub, "--config", cfg}, &stdout, &stderr, controlDeps(f))
 
-		if code != exitOK || len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], sub) {
+		if code != exitOK || len(f.calls) != 1 || !strings.HasPrefix(f.calls[0], want[0]) {
 			t.Errorf("%s: exit %d, calls %v\n%s", sub, code, f.calls, stderr.String())
 		}
-		assertContains(t, sub+" stdout", stdout.String(), want)
+		assertContains(t, sub+" stdout", stdout.String(), want[1])
 	}
 }
 
-func TestReplicationStatusPrintsWhatMattersToTheOperator(t *testing.T) {
+func TestReplicaStatusPrintsWhatMattersToTheOperator(t *testing.T) {
 	since := time.Now().Add(-90 * time.Second)
 	f := &fakeControl{status: observability.Status{
 		State: observability.StatePaused, PausedSince: &since, Position: "u:1-5", LagSeconds: 90, Tables: 4,
@@ -476,7 +476,7 @@ func TestReplicationStatusPrintsWhatMattersToTheOperator(t *testing.T) {
 	}}
 	var stdout, stderr bytes.Buffer
 
-	code := runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+	code := runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 
 	if code != exitOK {
 		t.Fatalf("exit code = %d\n%s", code, stderr.String())
@@ -486,7 +486,7 @@ func TestReplicationStatusPrintsWhatMattersToTheOperator(t *testing.T) {
 	}
 }
 
-func TestReplicationCommandFailures(t *testing.T) {
+func TestReplicaCommandFailures(t *testing.T) {
 	cfg := writeConfig(t, controlConfig)
 	tests := []struct {
 		name     string
@@ -500,7 +500,7 @@ func TestReplicationCommandFailures(t *testing.T) {
 	}
 	for _, tt := range tests {
 		var stdout, stderr bytes.Buffer
-		code := runWith(context.Background(), []string{"replication", "pause", "--config", cfg}, &stdout, &stderr, controlDeps(&fakeControl{err: tt.err}))
+		code := runWith(context.Background(), []string{"replica", "stop", "--config", cfg}, &stdout, &stderr, controlDeps(&fakeControl{err: tt.err}))
 		if code != tt.wantCode {
 			t.Errorf("%s: exit code = %d, want %d", tt.name, code, tt.wantCode)
 		}
@@ -508,17 +508,17 @@ func TestReplicationCommandFailures(t *testing.T) {
 	}
 }
 
-func TestReplicationUsageAndConfigurationErrors(t *testing.T) {
+func TestReplicaUsageAndConfigurationErrors(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	if code := runWith(context.Background(), []string{"replication"}, &stdout, &stderr, controlDeps(&fakeControl{})); code != exitUsage {
+	if code := runWith(context.Background(), []string{"replica"}, &stdout, &stderr, controlDeps(&fakeControl{})); code != exitUsage {
 		t.Errorf("no subcommand: exit code = %d", code)
 	}
-	if code := runWith(context.Background(), []string{"replication", "pause", "--config", ""}, &stdout, &stderr, controlDeps(&fakeControl{})); code != exitUsage {
+	if code := runWith(context.Background(), []string{"replica", "stop", "--config", ""}, &stdout, &stderr, controlDeps(&fakeControl{})); code != exitUsage {
 		t.Errorf("empty config: exit code = %d", code)
 	}
 	// A socket that is not absolute is a configuration error.
 	stderr.Reset()
-	code := runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, "control: {socket: binwave.sock}\n")}, &stdout, &stderr, controlDeps(&fakeControl{}))
+	code := runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, "control: {socket: binwave.sock}\n")}, &stdout, &stderr, controlDeps(&fakeControl{}))
 	if code != exitConfig {
 		t.Errorf("relative control socket: exit code = %d, want %d", code, exitConfig)
 	}
@@ -535,10 +535,10 @@ func TestTheControlCommandsNeedOnlyTheSocket(t *testing.T) {
 	} {
 		cfg := writeConfig(t, tt.yaml)
 		for _, args := range [][]string{
-			{"replication", "status", "--config", cfg},
+			{"replica", "status", "--config", cfg},
 			{"tables", "list", "--config", cfg},
 			{"tables", "release", "--accept-data-gap", "--config", cfg, "shop.orders"},
-			{"tables", "resync", "--config", cfg, "shop.orders"},
+			{"snapshot", "resync", "--config", cfg, "shop.orders"},
 		} {
 			f := &fakeControl{status: observability.Status{State: observability.StateReady}}
 			var stdout, stderr bytes.Buffer
@@ -567,12 +567,12 @@ func TestTablesWithoutAServiceNeedTheWholeConfiguration(t *testing.T) {
 	assertContains(t, "stderr", stderr.String(), "BINWAVE_TEST_UNSET_PASSWORD is not set")
 }
 
-func TestReplicationResumeCanSkipTransactions(t *testing.T) {
+func TestReplicaStartCanSkipTransactions(t *testing.T) {
 	cfg := writeConfig(t, controlConfig)
 	f := &fakeControl{}
 	var stdout, stderr bytes.Buffer
 
-	code := runWith(context.Background(), []string{"replication", "resume", "--config", cfg, "--skip-transactions", "2", "--gtid-next", "u:7"}, &stdout, &stderr, controlDeps(f))
+	code := runWith(context.Background(), []string{"replica", "start", "--config", cfg, "--skip-transactions", "2", "--gtid-next", "u:7"}, &stdout, &stderr, controlDeps(f))
 
 	if code != exitOK || len(f.calls) != 1 || f.calls[0] != "resume skip=2 gtid=u:7" {
 		t.Errorf("exit %d, calls %v\n%s", code, f.calls, stderr.String())
@@ -580,12 +580,12 @@ func TestReplicationResumeCanSkipTransactions(t *testing.T) {
 	assertContains(t, "stdout", stdout.String(), "NOT applied")
 }
 
-func TestReplicationSnapshotRateParsesAndReachesTheService(t *testing.T) {
+func TestSnapshotRateParsesAndReachesTheService(t *testing.T) {
 	cfg := writeConfig(t, controlConfig)
 
 	f := &fakeControl{}
 	var stdout, stderr bytes.Buffer
-	code := runWith(context.Background(), []string{"replication", "snapshot-rate", "--config", cfg, "5000"}, &stdout, &stderr, controlDeps(f))
+	code := runWith(context.Background(), []string{"snapshot", "rate", "--config", cfg, "5000"}, &stdout, &stderr, controlDeps(f))
 	if code != exitOK || len(f.calls) != 1 || f.calls[0] != "snapshot-rate 5000" {
 		t.Errorf("exit %d, calls %v\n%s", code, f.calls, stderr.String())
 	}
@@ -593,7 +593,7 @@ func TestReplicationSnapshotRateParsesAndReachesTheService(t *testing.T) {
 
 	f = &fakeControl{}
 	stdout.Reset()
-	code = runWith(context.Background(), []string{"replication", "snapshot-rate", "--config", cfg, "unlimited"}, &stdout, &stderr, controlDeps(f))
+	code = runWith(context.Background(), []string{"snapshot", "rate", "--config", cfg, "unlimited"}, &stdout, &stderr, controlDeps(f))
 	if code != exitOK || len(f.calls) != 1 || f.calls[0] != "snapshot-rate 0" {
 		t.Errorf("exit %d, calls %v", code, f.calls)
 	}
@@ -601,7 +601,7 @@ func TestReplicationSnapshotRateParsesAndReachesTheService(t *testing.T) {
 
 	for _, arg := range []string{"-1", "garbage", ""} {
 		stderr.Reset()
-		args := []string{"replication", "snapshot-rate", "--config", cfg}
+		args := []string{"snapshot", "rate", "--config", cfg}
 		if arg != "" {
 			args = append(args, arg)
 		}
@@ -612,12 +612,12 @@ func TestReplicationSnapshotRateParsesAndReachesTheService(t *testing.T) {
 	}
 }
 
-func TestReplicationChunkSizeParsesAndReachesTheService(t *testing.T) {
+func TestSnapshotChunkSizeParsesAndReachesTheService(t *testing.T) {
 	cfg := writeConfig(t, controlConfig)
 
 	f := &fakeControl{}
 	var stdout, stderr bytes.Buffer
-	code := runWith(context.Background(), []string{"replication", "chunk-size", "--config", cfg, "5000"}, &stdout, &stderr, controlDeps(f))
+	code := runWith(context.Background(), []string{"snapshot", "chunk-size", "--config", cfg, "5000"}, &stdout, &stderr, controlDeps(f))
 	if code != exitOK || len(f.calls) != 1 || f.calls[0] != "chunk-size 5000" {
 		t.Errorf("exit %d, calls %v\n%s", code, f.calls, stderr.String())
 	}
@@ -625,7 +625,7 @@ func TestReplicationChunkSizeParsesAndReachesTheService(t *testing.T) {
 
 	f = &fakeControl{}
 	stdout.Reset()
-	code = runWith(context.Background(), []string{"replication", "chunk-size", "--config", cfg, "adaptive"}, &stdout, &stderr, controlDeps(f))
+	code = runWith(context.Background(), []string{"snapshot", "chunk-size", "--config", cfg, "adaptive"}, &stdout, &stderr, controlDeps(f))
 	if code != exitOK || len(f.calls) != 1 || f.calls[0] != "chunk-size 0" {
 		t.Errorf("exit %d, calls %v", code, f.calls)
 	}
@@ -634,7 +634,7 @@ func TestReplicationChunkSizeParsesAndReachesTheService(t *testing.T) {
 	// 0 is not a size, and neither is a negative number or a word that is not "adaptive".
 	for _, arg := range []string{"0", "-100", "unlimited", "garbage", ""} {
 		stderr.Reset()
-		args := []string{"replication", "chunk-size", "--config", cfg}
+		args := []string{"snapshot", "chunk-size", "--config", cfg}
 		if arg != "" {
 			args = append(args, arg)
 		}
@@ -645,15 +645,15 @@ func TestReplicationChunkSizeParsesAndReachesTheService(t *testing.T) {
 	}
 }
 
-func TestOnlyResumeTakesTheSkipFlags(t *testing.T) {
+func TestOnlyStartTakesTheSkipFlags(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig), "--skip-transactions", "1"}, &stdout, &stderr, controlDeps(&fakeControl{}))
+	code := runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig), "--skip-transactions", "1"}, &stdout, &stderr, controlDeps(&fakeControl{}))
 	if code != exitUsage {
 		t.Errorf("exit code = %d, want the usage error", code)
 	}
 }
 
-func TestReplicationStatusShowsTheFailureAndHowToSkipIt(t *testing.T) {
+func TestReplicaStatusShowsTheFailureAndHowToSkipIt(t *testing.T) {
 	f := &fakeControl{status: observability.Status{
 		State: observability.StateFailed, Position: "u:1-5", Tables: 4,
 		Failure: &failinfo.Failure{
@@ -664,7 +664,7 @@ func TestReplicationStatusShowsTheFailureAndHowToSkipIt(t *testing.T) {
 	}}
 	var stdout, stderr bytes.Buffer
 
-	code := runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+	code := runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 
 	if code != exitOK {
 		t.Fatalf("exit code = %d\n%s", code, stderr.String())
@@ -672,7 +672,7 @@ func TestReplicationStatusShowsTheFailureAndHowToSkipIt(t *testing.T) {
 	for _, want := range []string{
 		"state:        failed", "transaction:  6d4d8f60-1111-2222-3333-444455556666:6", "table:        shop.orders", "insert (3 rows in the batch)",
 		"PRIMARY KEY (id) = (42)", "detail:       value: 1e400",
-		"resume --skip-transactions 1", "resume --gtid-next 6d4d8f60-1111-2222-3333-444455556666:6",
+		"start --skip-transactions 1", "start --gtid-next 6d4d8f60-1111-2222-3333-444455556666:6",
 	} {
 		assertContains(t, "stdout", stdout.String(), want)
 	}
@@ -680,7 +680,7 @@ func TestReplicationStatusShowsTheFailureAndHowToSkipIt(t *testing.T) {
 
 // TestReplicationStatusOfATaggedTransactionOffersItsGTID: a tagged GTID (MySQL 8.4) is shown and
 // offered to --gtid-next whole, uuid:tag:sequence, and resume passes it on unchanged.
-func TestReplicationStatusOfATaggedTransactionOffersItsGTID(t *testing.T) {
+func TestReplicaStatusOfATaggedTransactionOffersItsGTID(t *testing.T) {
 	const tagged = "6d4d8f60-1111-2222-3333-444455556666:batch:6"
 	cfg := writeConfig(t, controlConfig)
 	f := &fakeControl{status: observability.Status{
@@ -692,14 +692,14 @@ func TestReplicationStatusOfATaggedTransactionOffersItsGTID(t *testing.T) {
 	}}
 	var stdout, stderr bytes.Buffer
 
-	if code := runWith(context.Background(), []string{"replication", "status", "--config", cfg}, &stdout, &stderr, controlDeps(f)); code != exitOK {
+	if code := runWith(context.Background(), []string{"replica", "status", "--config", cfg}, &stdout, &stderr, controlDeps(f)); code != exitOK {
 		t.Fatalf("status: exit code = %d\n%s", code, stderr.String())
 	}
 	assertContains(t, "stdout", stdout.String(), "transaction:  "+tagged)
-	assertContains(t, "stdout", stdout.String(), "resume --gtid-next "+tagged+" ")
+	assertContains(t, "stdout", stdout.String(), "start --gtid-next "+tagged+" ")
 
 	r := &fakeControl{}
-	if code := runWith(context.Background(), []string{"replication", "resume", "--config", cfg, "--gtid-next", tagged}, &stdout, &stderr, controlDeps(r)); code != exitOK {
+	if code := runWith(context.Background(), []string{"replica", "start", "--config", cfg, "--gtid-next", tagged}, &stdout, &stderr, controlDeps(r)); code != exitOK {
 		t.Fatalf("resume: exit code = %d\n%s", code, stderr.String())
 	}
 	if want := "resume skip=0 gtid=" + tagged; len(r.calls) != 1 || r.calls[0] != want {
@@ -707,29 +707,29 @@ func TestReplicationStatusOfATaggedTransactionOffersItsGTID(t *testing.T) {
 	}
 }
 
-func TestReplicationStatusOfAFailureOfAWriteOffersNoSkip(t *testing.T) {
+func TestReplicaStatusOfAFailureOfAWriteOffersNoSkip(t *testing.T) {
 	f := &fakeControl{status: observability.Status{
 		State:   observability.StateFailed,
 		Failure: &failinfo.Failure{Time: time.Now(), Kind: failinfo.KindWrite, Table: "shop.orders", Rows: 10, Message: "the table is gone"},
 	}}
 	var stdout, stderr bytes.Buffer
 
-	runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+	runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 
 	if strings.Contains(stdout.String(), "--skip-transactions") {
 		t.Errorf("a failure that belongs to no transaction offers a skip:\n%s", stdout.String())
 	}
-	assertContains(t, "stdout", stdout.String(), "resume ")
+	assertContains(t, "stdout", stdout.String(), "binwave replica start ")
 }
 
-func TestReplicationStatusOfAFailureOfAResyncOffersQuarantine(t *testing.T) {
+func TestReplicaStatusOfAFailureOfAResyncOffersQuarantine(t *testing.T) {
 	f := &fakeControl{status: observability.Status{
 		State:   observability.StateFailed,
 		Failure: &failinfo.Failure{Time: time.Now(), Kind: failinfo.KindResync, Table: "shop.orders", Code: "SYNC101", Message: "the table could not be read"},
 	}}
 	var stdout, stderr bytes.Buffer
 
-	runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+	runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 
 	if strings.Contains(stdout.String(), "--skip-transactions") || strings.Contains(stdout.String(), "buffered rows") {
 		t.Errorf("a failure of a resync is described as a skippable transaction or a write:\n%s", stdout.String())
@@ -738,20 +738,20 @@ func TestReplicationStatusOfAFailureOfAResyncOffersQuarantine(t *testing.T) {
 	assertContains(t, "stdout", stdout.String(), "tables.on_replication_error: quarantine")
 }
 
-func TestReplicationStatusShowsARebuildInProgress(t *testing.T) {
+func TestReplicaStatusShowsARebuildInProgress(t *testing.T) {
 	f := &fakeControl{status: observability.Status{State: observability.StateReady, Rebuilding: []string{"shop.orders"}}}
 	var stdout, stderr bytes.Buffer
 
-	runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+	runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 
 	assertContains(t, "stdout", stdout.String(), "rebuilding:   shop.orders")
 }
 
-func TestTablesResyncReportsWhichBeganAndWhichWereRefused(t *testing.T) {
+func TestSnapshotResyncReportsWhichBeganAndWhichWereRefused(t *testing.T) {
 	f := &fakeControl{}
 	var stdout, stderr bytes.Buffer
 
-	code := runWith(context.Background(), []string{"tables", "resync", "--config", writeConfig(t, validConfig), "shop.orders", "shop.nope"}, &stdout, &stderr, controlDeps(f))
+	code := runWith(context.Background(), []string{"snapshot", "resync", "--config", writeConfig(t, validConfig), "shop.orders", "shop.nope"}, &stdout, &stderr, controlDeps(f))
 
 	if code != exitError {
 		t.Errorf("exit code = %d, want %d: one table was refused", code, exitError)
@@ -761,27 +761,27 @@ func TestTablesResyncReportsWhichBeganAndWhichWereRefused(t *testing.T) {
 
 	stdout.Reset()
 	stderr.Reset()
-	code = runWith(context.Background(), []string{"tables", "resync", "--config", writeConfig(t, validConfig)}, &stdout, &stderr, controlDeps(f))
+	code = runWith(context.Background(), []string{"snapshot", "resync", "--config", writeConfig(t, validConfig)}, &stdout, &stderr, controlDeps(f))
 	if code != exitUsage {
 		t.Errorf("exit code without tables = %d, want %d", code, exitUsage)
 	}
 
 	stderr.Reset()
-	code = runWith(context.Background(), []string{"tables", "resync", "--config", writeConfig(t, validConfig), "shop.orders"}, &stdout, &stderr, tablesDeps(&fakeAdmin{}))
+	code = runWith(context.Background(), []string{"snapshot", "resync", "--config", writeConfig(t, validConfig), "shop.orders"}, &stdout, &stderr, tablesDeps(&fakeAdmin{}))
 	if code != exitError {
 		t.Errorf("exit code without a service = %d, want %d", code, exitError)
 	}
 	assertContains(t, "stderr", stderr.String(), "a resync is run by the service, start it first")
 }
 
-func TestReplicationStatusShowsTheProgressOfAResync(t *testing.T) {
+func TestReplicaStatusShowsTheProgressOfAResync(t *testing.T) {
 	f := &fakeControl{status: observability.Status{State: observability.StateReady, Resyncing: []snapshot.Status{
 		{Table: "shop.orders", Rows: 1200, Fraction: 0.25, RowsPerSecond: 800, RemainingSeconds: 90, Restarts: 1},
 		{Table: "shop.items", Rows: 50, Fraction: 1, Done: true},
 	}}}
 	var stdout, stderr bytes.Buffer
 
-	runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+	runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 
 	for _, want := range []string{
 		"resyncing:    " + pad("shop.orders") + " [#####···············]  25%  1200 rows · 800 rows/s · ~1m30s left · begun again 1 times",
@@ -794,7 +794,7 @@ func TestReplicationStatusShowsTheProgressOfAResync(t *testing.T) {
 // TestReplicationStatusSummarizesTheInitialLoad: a source with thousands of tables has an entry per
 // table in the initial load, and the status must stay a page an operator can read: how many of how
 // many are loaded, what the slots are doing, and a line only for the tables being read right now.
-func TestReplicationStatusSummarizesTheInitialLoad(t *testing.T) {
+func TestReplicaStatusSummarizesTheInitialLoad(t *testing.T) {
 	f := &fakeControl{status: observability.Status{
 		State: observability.StateReady,
 		InitialLoad: &observability.InitialLoad{
@@ -809,7 +809,7 @@ func TestReplicationStatusSummarizesTheInitialLoad(t *testing.T) {
 	}}
 	var stdout, stderr bytes.Buffer
 
-	runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+	runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 
 	out := stdout.String()
 	for _, want := range []string{
@@ -836,7 +836,7 @@ func pad(name string) string { return fmt.Sprintf("%-*s", nameWidth, name) }
 // TestReplicationStatusKeepsItsLayoutWhileTablesComeAndGo: the status is watched with watch, and the
 // tables being read change all the time. Everything else must keep its line, so the lists come last,
 // and every bar must keep its column, so the names take a fixed width whatever is on screen.
-func TestReplicationStatusKeepsItsLayoutWhileTablesComeAndGo(t *testing.T) {
+func TestReplicaStatusKeepsItsLayoutWhileTablesComeAndGo(t *testing.T) {
 	long := "warehouse." + strings.Repeat("x", 30) + "_stock_movements_log"
 	f := &fakeControl{status: observability.Status{
 		State:       observability.StateReady,
@@ -851,7 +851,7 @@ func TestReplicationStatusKeepsItsLayoutWhileTablesComeAndGo(t *testing.T) {
 	}}
 	var stdout, stderr bytes.Buffer
 
-	runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+	runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 
 	out := stdout.String()
 	order := []string{"state:", "position:", "lag:", "tables:", "initial load:", "shop.users", "resyncing:    shop.orders"}
@@ -884,7 +884,7 @@ func TestReplicationStatusKeepsItsLayoutWhileTablesComeAndGo(t *testing.T) {
 
 // TestReplicationStatusColorsOnlyDecorateTheText: on a terminal the bars and the state that needs a
 // look get colors, and with the escape codes taken out the output is exactly the plain one.
-func TestReplicationStatusColorsOnlyDecorateTheText(t *testing.T) {
+func TestReplicaStatusColorsOnlyDecorateTheText(t *testing.T) {
 	f := &fakeControl{status: observability.Status{
 		State:       observability.StatePaused,
 		InitialLoad: &observability.InitialLoad{Total: 10, Loaded: 4, Left: 6, WaitingForStream: 3, Reading: 1},
@@ -892,7 +892,7 @@ func TestReplicationStatusColorsOnlyDecorateTheText(t *testing.T) {
 	}}
 	status := func() string {
 		var stdout, stderr bytes.Buffer
-		runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+		runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 		return stdout.String()
 	}
 	t.Setenv("NO_COLOR", "")
@@ -943,7 +943,7 @@ func TestInitialLoadBarShowsTablesReadEvenWhenNoneIsSwappedIn(t *testing.T) {
 	}}
 	var stdout, stderr bytes.Buffer
 
-	runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+	runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 
 	assertContains(t, "stdout", stdout.String(), "initial load: 0/8000 tables loaded [=···················] 0%")
 }
@@ -984,7 +984,7 @@ func TestStatusSaysWhetherTheErrorIsStillHappening(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			f := &fakeControl{status: tt.status}
 			var stdout, stderr bytes.Buffer
-			runWith(context.Background(), []string{"replication", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
+			runWith(context.Background(), []string{"replica", "status", "--config", writeConfig(t, controlConfig)}, &stdout, &stderr, controlDeps(f))
 			out := stdout.String()
 			for _, want := range tt.want {
 				assertContains(t, "stdout", out, want)
@@ -1000,10 +1000,10 @@ func TestStatusSaysWhetherTheErrorIsStillHappening(t *testing.T) {
 // the command on the default instance, with the flag and its value taken for more tables.
 func TestFlagsAfterThePositionalArgumentsApplyToTheCommand(t *testing.T) {
 	cfg := writeConfig(t, controlConfig)
-	t.Run("tables resync", func(t *testing.T) {
+	t.Run("snapshot resync", func(t *testing.T) {
 		f := &fakeControl{}
 		var stdout, stderr bytes.Buffer
-		code := runWith(context.Background(), []string{"tables", "resync", "shop.orders", "--config", cfg}, &stdout, &stderr, controlDeps(f))
+		code := runWith(context.Background(), []string{"snapshot", "resync", "shop.orders", "--config", cfg}, &stdout, &stderr, controlDeps(f))
 		if code != exitOK || strings.Count(stdout.String(), "resync begun") != 1 || f.socket != "/tmp/binwave-test.sock" {
 			t.Errorf("exit %d, socket %q\nstdout: %s\nstderr: %s", code, f.socket, stdout.String(), stderr.String())
 		}
@@ -1016,17 +1016,17 @@ func TestFlagsAfterThePositionalArgumentsApplyToTheCommand(t *testing.T) {
 			t.Errorf("exit %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
 		}
 	})
-	t.Run("replication snapshot-rate", func(t *testing.T) {
+	t.Run("snapshot rate", func(t *testing.T) {
 		f := &fakeControl{}
 		var stdout, stderr bytes.Buffer
-		code := runWith(context.Background(), []string{"replication", "snapshot-rate", "100", "--config", cfg}, &stdout, &stderr, controlDeps(f))
+		code := runWith(context.Background(), []string{"snapshot", "rate", "100", "--config", cfg}, &stdout, &stderr, controlDeps(f))
 		if code != exitOK || len(f.calls) != 1 || f.calls[0] != "snapshot-rate 100" {
 			t.Errorf("exit %d, calls %v\n%s", code, f.calls, stderr.String())
 		}
 	})
 	t.Run("after --, everything is a table", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
-		code := runWith(context.Background(), []string{"tables", "resync", "--config", cfg, "--", "shop.orders", "--force"}, &stdout, &stderr, controlDeps(&fakeControl{}))
+		code := runWith(context.Background(), []string{"snapshot", "resync", "--config", cfg, "--", "shop.orders", "--force"}, &stdout, &stderr, controlDeps(&fakeControl{}))
 		if code != exitOK || !strings.Contains(stdout.String(), "--force: resync begun") {
 			t.Errorf("exit %d\nstdout: %s\nstderr: %s", code, stdout.String(), stderr.String())
 		}
@@ -1054,24 +1054,24 @@ func TestTheHintsActOnTheInstanceTheCallNamed(t *testing.T) {
 	}}
 	var stdout, stderr bytes.Buffer
 
-	code := runWith(context.Background(), []string{"replication", "status", "--config", cfg}, &stdout, &stderr, controlDeps(f))
+	code := runWith(context.Background(), []string{"replica", "status", "--config", cfg}, &stdout, &stderr, controlDeps(f))
 
 	if code != exitOK {
 		t.Fatalf("exit code = %d\n%s", code, stderr.String())
 	}
 	for _, want := range []string{
-		"binwave replication resume --config " + quoted + " ",
-		"binwave replication resume --skip-transactions 1 --config " + quoted + " ",
-		"binwave replication resume --gtid-next 6d4d8f60-1111-2222-3333-444455556666:6 --config " + quoted + " ",
+		"binwave replica start --config " + quoted + " ",
+		"binwave replica start --skip-transactions 1 --config " + quoted + " ",
+		"binwave replica start --gtid-next 6d4d8f60-1111-2222-3333-444455556666:6 --config " + quoted + " ",
 	} {
 		assertContains(t, "stdout", stdout.String(), want)
 	}
 
 	stdout.Reset()
-	if code := runWith(context.Background(), []string{"replication", "pause", "--config", cfg}, &stdout, &stderr, controlDeps(&fakeControl{})); code != exitOK {
+	if code := runWith(context.Background(), []string{"replica", "stop", "--config", cfg}, &stdout, &stderr, controlDeps(&fakeControl{})); code != exitOK {
 		t.Fatalf("pause: exit code = %d", code)
 	}
-	assertContains(t, "pause stdout", stdout.String(), "`binwave replication resume --config "+quoted+"`")
+	assertContains(t, "pause stdout", stdout.String(), "`binwave replica start --config "+quoted+"`")
 }
 
 func TestShellQuote(t *testing.T) {

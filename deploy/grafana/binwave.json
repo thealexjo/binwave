@@ -200,7 +200,7 @@
     {
       "type": "stat",
       "title": "Failed",
-      "description": "Replication is stopped by a transaction that could not be replicated. Needs an operator: binwave replication status, then resume (retry) or resume --skip-transactions / --gtid-next.",
+      "description": "Replication is stopped by a transaction that could not be replicated. Needs an operator: binwave replica status, then binwave replica start (retry) or start --skip-transactions / --gtid-next.",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"
@@ -281,7 +281,7 @@
     {
       "type": "stat",
       "title": "Paused",
-      "description": "Replication is paused by an operator (binwave replication pause) or not started (replication.autostart: false).",
+      "description": "Replication is paused by an operator (binwave replica stop) or not started (replication.autostart: false).",
       "datasource": {
         "type": "prometheus",
         "uid": "${datasource}"

@@ -34,7 +34,7 @@ const (
 	maxReconnectTries = 5
 	// preparedChunkStatements is how many statements that read chunks are kept ready. The working set
 	// is one or two per table being read at once (with and without a cursor), so a few dozen covers
-	// every reader and every `tables resync` with room to spare, while a source with thousands of
+	// every reader and every `snapshot resync` with room to spare, while a source with thousands of
 	// tables never accumulates a statement per table against max_prepared_stmt_count. See stmtCache.
 	preparedChunkStatements = 64
 )
@@ -79,7 +79,7 @@ type Source struct {
 }
 
 // defaultSnapshotPoolSize is used when Options.SnapshotPoolSize is not set: enough for the default
-// parallelism of the initial load (config.DefaultSnapshotParallelism) plus a `tables resync` or two
+// parallelism of the initial load (config.DefaultSnapshotParallelism) plus a `snapshot resync` or two
 // alongside it.
 const defaultSnapshotPoolSize = 6
 

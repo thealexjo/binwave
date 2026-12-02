@@ -339,7 +339,7 @@ func asInt64(v any) (int64, bool) {
 // Status is how one resync or initial load is going, for the operator.
 type Status struct {
 	Table string `json:"table"`
-	// Kind is "resync" (binwave tables resync) or "initial_load" (replication.initial_position: snapshot,
+	// Kind is "resync" (binwave snapshot resync) or "initial_load" (replication.initial_position: snapshot,
 	// on the first run).
 	Kind string `json:"kind"`
 	// Rows read so far, over every restart of the resync.

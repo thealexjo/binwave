@@ -43,7 +43,7 @@ func IsTableProblem(err error) bool {
 	return errors.As(err, &te) || errors.As(err, &sm)
 }
 
-// Recoverable reports whether resynchronizing the table (binwave tables resync) fixes the problem
+// Recoverable reports whether resynchronizing the table (binwave snapshot resync) fixes the problem
 // err describes on its own, without an operator deciding anything: a *SchemaMismatchError always
 // does (a resync rereads the structure the table has now, whatever changed it), and a *TableError
 // does when it says so (TableError.Recoverable). tables.autoresync acts on this.

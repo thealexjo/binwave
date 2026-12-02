@@ -84,14 +84,14 @@ const (
 
 // REPL — a specific transaction's write was refused by ClickHouse for a reason that repeating it
 // will not fix by itself: the "failed" state. The service stays up;
-// `binwave replication resume` retries or skips the transaction.
+// `binwave replica start` retries or skips the transaction.
 const (
 	REPL101 Code = "REPL101" // ClickHouse refused the write with a conflict that does not resolve by retrying (chsink.ConflictError)
 	REPL102 Code = "REPL102" // the resolved table no longer matches what is in ClickHouse (chsink.SchemaMismatchError)
 	REPL103 Code = "REPL103" // a buffered batch of rows was refused for a reason of the table itself (it is gone, a column is missing)
 )
 
-// SYNC — the mechanics of a resync (`binwave tables resync`) or the initial load
+// SYNC — the mechanics of a resync (`binwave snapshot resync`) or the initial load
 // (replication.initial_position: snapshot): reading a table again, chunk by chunk, into a shadow.
 const (
 	SYNC101 Code = "SYNC101" // reading a chunk failed repeatedly; the resync or initial load gave up

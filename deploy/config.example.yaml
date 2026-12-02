@@ -29,9 +29,9 @@ target:
 replication:
   # initial_position: now           # now | gtid | snapshot — used only when no checkpoint exists
   # gtid: ""                        # required with initial_position: gtid
-  # autostart: true                 # false: the service comes up and checks both databases but reads nothing until `binwave replication resume` (like MySQL's skip_replica_start)
+  # autostart: true                 # false: the service comes up and checks both databases but reads nothing until `binwave replica start` (like MySQL's skip_replica_start)
   snapshot:
-    # parallelism: 4                 # tables the initial load reads in chunks at the same time; a `tables resync` is not held to this
+    # parallelism: 4                 # tables the initial load reads in chunks at the same time; a `snapshot resync` is not held to this
     # max_rows_per_second: 0         # combined speed of every table the initial load is reading at once; 0 is unlimited
     # largest_first: true            # read the biggest tables of the initial load first: the order decides when the load ends
     # chunk_size: 1000               # rows one chunk asks for: every chunk without adaptive_chunks, the first one with it
@@ -39,7 +39,7 @@ replication:
     # chunk_max_bytes: 32MiB         # a chunk is held in memory whole: this bounds it whatever chunk_size says; 0 removes the bound
 
 control:
-  # socket: /run/binwave/binwave.sock  # Unix socket for `binwave replication` and `binwave tables`; private to the service's user; the default; without its directory the service runs with no channel; binwave@<instance>: /run/binwave/<instance>/binwave.sock
+  # socket: /run/binwave/binwave.sock  # Unix socket for `binwave replica`, `binwave snapshot` and `binwave tables`; private to the service's user; the default; without its directory the service runs with no channel; binwave@<instance>: /run/binwave/<instance>/binwave.sock
 
 checkpoint:
   # store: clickhouse               # clickhouse | file

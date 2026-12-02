@@ -31,7 +31,8 @@ type runDeps struct {
 	newChecker func(cfg *config.Config, log *slog.Logger) (checker, error)
 	// newTables builds what `binwave tables` runs.
 	newTables func(cfg *config.Config, log *slog.Logger) (tablesAdmin, error)
-	// newControl builds the client of the control socket for `binwave replication` and `binwave tables`.
+	// newControl builds the client of the control socket for `binwave replica`, `binwave snapshot` and
+	// `binwave tables`.
 	newControl func(socket string) controlClient
 }
 

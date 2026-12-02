@@ -138,7 +138,7 @@ func NewHub(opts Options) *Hub {
 	h.resyncRows = counter("resync_rows_read_total", "Rows read from the source by resyncs.")
 	h.autoresyncs = counter("autoresync_total", "Tables tables.autoresync resynchronized on its own, without an operator: a quarantine that resolved itself. Off by default.")
 	h.autoresyncFailures = counter("autoresync_failed_total", "Automatic resyncs tables.autoresync tried that failed; the table stays quarantined for an operator after enough attempts.")
-	h.skippedTx = counter("skipped_transactions_total", "Transactions dropped on the operator's request (binwave replication resume --skip-transactions or --gtid-next): their changes are not in ClickHouse.")
+	h.skippedTx = counter("skipped_transactions_total", "Transactions dropped on the operator's request (binwave replica start --skip-transactions or --gtid-next): their changes are not in ClickHouse.")
 	h.ddlSkipped = counter("destructive_ddl_skipped_total", "DROP, TRUNCATE and partition statements of the source that were left unapplied: ddl.mode additive applies none, and partition operations are not applied in any mode.")
 	h.retries = prometheus.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "binwave", Name: "clickhouse_retries_total",
@@ -205,7 +205,7 @@ func NewHub(opts Options) *Hub {
 			}
 			return 0
 		}),
-		fn("replication_failed", "1 while replication is stopped by a transaction that could not be replicated: the service is up, /status and `binwave replication status` describe the failure.", func() float64 {
+		fn("replication_failed", "1 while replication is stopped by a transaction that could not be replicated: the service is up, /status and `binwave replica status` describe the failure.", func() float64 {
 			if h.snapshot().state == StateFailed {
 				return 1
 			}
@@ -213,7 +213,7 @@ func NewHub(opts Options) *Hub {
 		}),
 		fn("rebuilding_tables", "Tables being rebuilt under a new sort key right now; while it is above 0 no table is replicated and the lag grows.",
 			func() float64 { return float64(len(h.snapshot().rebuilding)) }),
-		fn("resyncing_tables", "Tables being resynchronized right now because an operator asked (binwave tables resync) or tables.autoresync did: "+
+		fn("resyncing_tables", "Tables being resynchronized right now because an operator asked (binwave snapshot resync) or tables.autoresync did: "+
 			"read again from the source into a shadow table while replication goes on. The tables of the initial load are counted by binwave_initial_load_tables.",
 			func() float64 {
 				n := 0

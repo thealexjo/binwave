@@ -29,8 +29,8 @@ func TestPauseAndResumeWithTheRealBinary(t *testing.T) {
 	s.mustExec("INSERT INTO binwave.acct VALUES (1, 'ann', 1, 1.00, NULL, NOW(3)), (2, 'bob', 2, 2.00, NULL, NOW(3))")
 	s.waitConverged(time.Minute, p, accounts)
 
-	if out, code := binwaveCmd(t, "replication", "pause", "--config", cfg); code != 0 || !strings.Contains(out, "replication is paused") {
-		t.Fatalf("pause: exit %d\n%s", code, out)
+	if out, code := binwaveCmd(t, "replica", "stop", "--config", cfg); code != 0 || !strings.Contains(out, "replication is paused") {
+		t.Fatalf("replica stop: exit %d\n%s", code, out)
 	}
 	if p.exited() {
 		t.Fatalf("the process exited (%d) on a pause\n%s", p.exit, tail(p.logs(), 1500))
@@ -41,7 +41,7 @@ func TestPauseAndResumeWithTheRealBinary(t *testing.T) {
 	if code, body := s.ready(); code != 503 || body != "paused" {
 		t.Errorf("/readyz while paused = %d %q, want 503 paused", code, body)
 	}
-	out, code := binwaveCmd(t, "replication", "status", "--config", cfg)
+	out, code := binwaveCmd(t, "replica", "status", "--config", cfg)
 	if code != 0 || !strings.Contains(out, "state:        paused") {
 		t.Errorf("status: exit %d\n%s", code, out)
 	}
@@ -56,8 +56,8 @@ func TestPauseAndResumeWithTheRealBinary(t *testing.T) {
 		t.Errorf("lag = %v %v while paused, want it to grow", lag, err)
 	}
 
-	if out, code := binwaveCmd(t, "replication", "resume", "--config", cfg); code != 0 {
-		t.Fatalf("resume: exit %d\n%s", code, out)
+	if out, code := binwaveCmd(t, "replica", "start", "--config", cfg); code != 0 {
+		t.Fatalf("replica start: exit %d\n%s", code, out)
 	}
 	s.waitConverged(time.Minute, p, accounts)
 	eventually(t, 30*time.Second, "/readyz to turn 200", func() (bool, string) {
@@ -91,13 +91,13 @@ func TestServiceThatStartsPausedAndIsStoppedWhilePaused(t *testing.T) {
 	}
 
 	// What happened before the resume is replicated after it: the start point was fixed at the start.
-	if out, code := binwaveCmd(t, "replication", "resume", "--config", cfg); code != 0 {
-		t.Fatalf("resume: exit %d\n%s", code, out)
+	if out, code := binwaveCmd(t, "replica", "start", "--config", cfg); code != 0 {
+		t.Fatalf("replica start: exit %d\n%s", code, out)
 	}
 	s.waitConverged(time.Minute, p, accounts)
 
 	// Paused again and stopped: a graceful stop, exit 0, and the socket is removed.
-	if _, code := binwaveCmd(t, "replication", "pause", "--config", cfg); code != 0 {
+	if _, code := binwaveCmd(t, "replica", "stop", "--config", cfg); code != 0 {
 		t.Fatal("pause failed")
 	}
 	if code := p.term(30 * time.Second); code != 0 {
@@ -111,7 +111,7 @@ func TestReplicationCommandsWithoutARunningService(t *testing.T) {
 	s := newStack(t)
 	cfg := s.writeConfig(settings{})
 
-	out, code := binwaveCmd(t, "replication", "pause", "--config", cfg)
+	out, code := binwaveCmd(t, "replica", "stop", "--config", cfg)
 	if code != 1 || !strings.Contains(out, "Is the service running?") {
 		t.Errorf("exit %d\n%s", code, out)
 	}
@@ -128,7 +128,7 @@ func TestKillNineWhilePausedResumesOnRestart(t *testing.T) {
 
 	p := startBinwave(t, cfg)
 	p.waitStarted()
-	if _, code := binwaveCmd(t, "replication", "pause", "--config", cfg); code != 0 {
+	if _, code := binwaveCmd(t, "replica", "stop", "--config", cfg); code != 0 {
 		t.Fatal("pause failed")
 	}
 	s.mustExec("INSERT INTO binwave.acct VALUES (1, 'ann', 1, 1.00, NULL, NOW(3))")

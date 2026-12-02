@@ -57,7 +57,7 @@ docker compose -f deploy/docker/demo/compose.yaml exec clickhouse \
 The state of replication:
 
 ```bash
-docker compose -f deploy/docker/demo/compose.yaml exec binwave binwave replication status
+docker compose -f deploy/docker/demo/compose.yaml exec binwave binwave replica status
 curl -s http://127.0.0.1:9187/status
 ```
 
