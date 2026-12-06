@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 	"sync"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/testcontainers/testcontainers-go"
+	tcexec "github.com/testcontainers/testcontainers-go/exec"
 	tcclickhouse "github.com/testcontainers/testcontainers-go/modules/clickhouse"
 	tcmysql "github.com/testcontainers/testcontainers-go/modules/mysql"
 	"github.com/testcontainers/testcontainers-go/wait"
@@ -27,14 +29,15 @@ import (
 //
 // A wipe removes everything a test can leave behind: databases, users, privileges, sessions,
 // the binary logs and GTID history, and the global time zone. A server whose wipe fails is
-// thrown away, so a broken test cannot poison the next one. Tests that need a differently
-// configured server (mysqld arguments) get their own pool, keyed by the arguments.
+// thrown away, so a broken test cannot poison the next one. A test that needs a differently
+// configured server (mysqld arguments) starts one of its own, closed when the test ends: few tests
+// need one, and kept idle it would hold memory the running tests need.
 
 var pools = struct {
 	sync.Mutex
-	mysql      map[string][]*mysqlServer
+	mysql      []*mysqlServer // of the default arguments only
 	clickhouse []*clickhouseServer
-}{mysql: map[string][]*mysqlServer{}}
+}{}
 
 // Run is the TestMain of the suites: it runs the tests and then removes the pooled servers.
 func Run(m *testing.M) int {
@@ -54,12 +57,8 @@ func terminateFast(ctr testcontainers.Container) {
 
 func shutdown() {
 	pools.Lock()
-	var my []*mysqlServer
-	for _, list := range pools.mysql {
-		my = append(my, list...)
-	}
-	ch := pools.clickhouse
-	pools.mysql, pools.clickhouse = map[string][]*mysqlServer{}, nil
+	my, ch := pools.mysql, pools.clickhouse
+	pools.mysql, pools.clickhouse = nil, nil
 	pools.Unlock()
 
 	var wg sync.WaitGroup
@@ -77,7 +76,7 @@ func shutdown() {
 // ---- MySQL ----
 
 type mysqlServer struct {
-	key         string
+	own         bool // started with mysqld arguments of its own: not pooled
 	ctr         testcontainers.Container
 	host        string
 	port        int
@@ -93,19 +92,25 @@ func (s *mysqlServer) close() {
 }
 
 func acquireMySQL(args []string) (*mysqlServer, error) {
-	key := strings.Join(args, "\x00")
+	if len(args) > 0 {
+		return startMySQLServer(args)
+	}
 	pools.Lock()
-	if list := pools.mysql[key]; len(list) > 0 {
-		s := list[len(list)-1]
-		pools.mysql[key] = list[:len(list)-1]
+	if n := len(pools.mysql); n > 0 {
+		s := pools.mysql[n-1]
+		pools.mysql = pools.mysql[:n-1]
 		pools.Unlock()
 		return s, nil
 	}
 	pools.Unlock()
-	return startMySQLServer(key, args)
+	return startMySQLServer(nil)
 }
 
 func releaseMySQL(s *mysqlServer) {
+	if s.own {
+		s.close()
+		return
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 	defer cancel()
 	if err := s.wipe(ctx); err != nil {
@@ -114,11 +119,35 @@ func releaseMySQL(s *mysqlServer) {
 		return
 	}
 	pools.Lock()
-	pools.mysql[s.key] = append(pools.mysql[s.key], s)
+	pools.mysql = append(pools.mysql, s)
 	pools.Unlock()
 }
 
-func startMySQLServer(key string, extra []string) (*mysqlServer, error) {
+// startMySQLServer starts a server that answers, in a new container each time one does not.
+func startMySQLServer(extra []string) (*mysqlServer, error) {
+	var errs []error
+	for range newServerTries {
+		s, err := startMySQLContainer(extra)
+		if err != nil {
+			return nil, err
+		}
+		probe := []string{"mysqladmin", "--protocol=TCP", "-h127.0.0.1", "-P3306", "-uroot", "--connect-timeout=5", "ping"}
+		if err := answeredNew(s.root, "MySQL", fmt.Sprintf("%s:%d", s.host, s.port), s.ctr, probe, "MYSQL_PWD="+password); err != nil {
+			s.close()
+			errs = append(errs, err)
+			continue
+		}
+		// The same statements bring a fresh server to the state every test starts from.
+		if err := s.wipe(context.Background()); err != nil {
+			s.close()
+			return nil, fmt.Errorf("prepare: %w", err)
+		}
+		return s, nil
+	}
+	return nil, fmt.Errorf("%d new servers did not answer: %w", newServerTries, errors.Join(errs...))
+}
+
+func startMySQLContainer(extra []string) (*mysqlServer, error) {
 	ctx := context.Background()
 	args := append([]string{
 		"--server-id=1",
@@ -147,14 +176,9 @@ func startMySQLServer(key string, extra []string) (*mysqlServer, error) {
 		return nil, err
 	}
 
-	s := &mysqlServer{key: key, ctr: ctr, containerID: ctr.GetContainerID()}
+	s := &mysqlServer{own: len(extra) > 0, ctr: ctr, containerID: ctr.GetContainerID()}
 	if err := s.readdress(ctx); err != nil {
 		return fail(err)
-	}
-	// The same statements bring a fresh server to the state every test starts from.
-	if err := s.wipe(ctx); err != nil {
-		s.close()
-		return nil, fmt.Errorf("prepare: %w", err)
 	}
 	return s, nil
 }
@@ -179,6 +203,63 @@ func (s *mysqlServer) readdress(ctx context.Context) error {
 	}
 	s.host, s.port, s.root = host, int(port.Num()), root
 	return nil
+}
+
+// newServerTries is how many containers a new server is started in before the start fails, and
+// answerWithin how long each has to answer. A server that is up answers within seconds of its
+// readiness, but more than once a new container did not answer on its host port for minutes (MySQL
+// dropped every connection in the handshake) or answered with something else (HTTP on the native
+// port of ClickHouse). Another container gets another host port.
+const (
+	newServerTries = 3
+	answerWithin   = 30 * time.Second
+)
+
+// answeredNew waits for a new server to answer at addr. If it does not, it says on stderr what the
+// server answers inside its container (probe), which tells a server that is down from a host port
+// that leads elsewhere, and fails.
+func answeredNew(db *sql.DB, kind, addr string, ctr testcontainers.Container, probe []string, env ...string) error {
+	ctx, cancel := context.WithTimeout(context.Background(), answerWithin)
+	defer cancel()
+	err := answered(ctx, db, answerWithin)
+	if err == nil {
+		return nil
+	}
+	fmt.Fprintf(os.Stderr, "testenv: a new %s server did not answer on %s within %s: %v; inside its container %s; starting another\n",
+		kind, addr, answerWithin, err, inside(ctr, probe, env...))
+	return fmt.Errorf("%s did not answer within %s: %w", addr, answerWithin, err)
+}
+
+// inside runs cmd in the container, with env, and says how it ended.
+func inside(ctr testcontainers.Container, cmd []string, env ...string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	code, out, err := ctr.Exec(ctx, cmd, tcexec.Multiplexed(), tcexec.WithEnv(env))
+	if err != nil {
+		return cmd[0] + " could not run: " + err.Error()
+	}
+	b, _ := io.ReadAll(out)
+	return fmt.Sprintf("%s exits %d: %s", cmd[0], code, strings.TrimSpace(string(b)))
+}
+
+// answered waits until db answers: right after a start a server (MySQL or ClickHouse) takes
+// connections before it answers them, and drops some in the handshake.
+func answered(ctx context.Context, db *sql.DB, within time.Duration) error {
+	deadline := time.Now().Add(within)
+	for {
+		err := db.PingContext(ctx)
+		if err == nil {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(200 * time.Millisecond):
+		}
+	}
 }
 
 // wipe brings the server back to the state of a fresh container: a test database and a test
@@ -342,7 +423,30 @@ func releaseClickHouse(s *clickhouseServer) {
 	pools.Unlock()
 }
 
+// startClickHouseServer starts a server that answers, in a new container each time one does not.
 func startClickHouseServer() (*clickhouseServer, error) {
+	var errs []error
+	for range newServerTries {
+		s, err := startClickHouseContainer()
+		if err != nil {
+			return nil, err
+		}
+		probe := []string{"clickhouse-client", "--user", user, "--password", password, "--query", "SELECT 1"}
+		if err := answeredNew(s.db, "ClickHouse", s.addr, s.ctr, probe); err != nil {
+			s.close()
+			errs = append(errs, err)
+			continue
+		}
+		if err := s.wipe(context.Background()); err != nil {
+			s.close()
+			return nil, fmt.Errorf("prepare: %w", err)
+		}
+		return s, nil
+	}
+	return nil, fmt.Errorf("%d new servers did not answer: %w", newServerTries, errors.Join(errs...))
+}
+
+func startClickHouseContainer() (*clickhouseServer, error) {
 	ctx := context.Background()
 	ctr, err := tcclickhouse.Run(ctx, imageFromEnv("BINWAVE_TEST_CLICKHOUSE_IMAGE", DefaultClickHouseImage),
 		// The stand runs with the durability settings recommended for production (deploy/clickhouse).
@@ -375,12 +479,7 @@ func startClickHouseServer() (*clickhouseServer, error) {
 	if err != nil {
 		return fail(fmt.Errorf("open: %w", err))
 	}
-	s := &clickhouseServer{ctr: ctr, dsn: dsn, addr: addr, db: db}
-	if err := s.wipe(ctx); err != nil {
-		s.close()
-		return nil, fmt.Errorf("prepare: %w", err)
-	}
-	return s, nil
+	return &clickhouseServer{ctr: ctr, dsn: dsn, addr: addr, db: db}, nil
 }
 
 // wipe drops every database a test created and the tables it put into "default", and makes sure

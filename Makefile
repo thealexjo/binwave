@@ -33,9 +33,12 @@ build: ## Build the binwave binary into ./bin
 test: ## Run unit tests (no Docker required)
 	go test -race -count=1 ./...
 
+# Integration tests take a MySQL and a ClickHouse each; more at once than this exhausts a Docker host of 8 GB.
+INTEGRATION_PARALLEL ?= 4
+
 .PHONY: test-integration
 test-integration: ## Run integration tests against ephemeral containers (Docker required)
-	go test -race -count=1 -tags integration -timeout 15m ./test/integration/...
+	go test -race -count=1 -tags integration -parallel $(INTEGRATION_PARALLEL) -timeout 15m ./test/integration/...
 
 # Each e2e test runs its own MySQL and ClickHouse; more at once than this exhausts a Docker host of 8 GB.
 E2E_PARALLEL ?= 4

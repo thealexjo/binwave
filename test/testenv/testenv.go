@@ -71,23 +71,15 @@ func (m *MySQL) Restart(t *testing.T) {
 	m.Host, m.Port = m.srv.host, m.srv.port
 	m.DSN = mysqlDSN(m.Host, m.Port)
 
-	// The server takes connections before it is ready to answer; wait for an answer.
-	deadline := time.Now().Add(2 * time.Minute)
-	for {
-		db, err := sql.Open("mysql", m.DSN)
-		if err == nil {
-			if err = db.PingContext(ctx); err == nil {
-				m.DB = db
-				t.Cleanup(func() { _ = db.Close() })
-				return
-			}
-			_ = db.Close()
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("mysql did not answer after the restart: %v", err)
-		}
-		time.Sleep(200 * time.Millisecond)
+	db, err := sql.Open("mysql", m.DSN)
+	if err != nil {
+		t.Fatalf("mysql after the restart: %v", err)
 	}
+	t.Cleanup(func() { _ = db.Close() })
+	if err := answered(ctx, db, 2*time.Minute); err != nil {
+		t.Fatalf("mysql did not answer after the restart: %v", err)
+	}
+	m.DB = db
 }
 
 // writer is the account of Writer, an application next to binwave.
@@ -164,17 +156,8 @@ func (c *ClickHouse) Restart(t *testing.T) {
 	c.DSN, c.Addr = c.srv.dsn, c.srv.addr
 	c.DB = openDB(t, "clickhouse", c.DSN)
 
-	// The server accepts connections again before it is ready to answer; wait for an answer.
-	deadline := time.Now().Add(time.Minute)
-	for {
-		var one int
-		if err := c.DB.QueryRowContext(ctx, "SELECT 1").Scan(&one); err == nil {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatal("clickhouse did not answer after the restart")
-		}
-		time.Sleep(200 * time.Millisecond)
+	if err := answered(ctx, c.DB, time.Minute); err != nil {
+		t.Fatalf("clickhouse did not answer after the restart: %v", err)
 	}
 }
 
