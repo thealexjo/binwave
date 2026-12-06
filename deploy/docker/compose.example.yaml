@@ -4,7 +4,7 @@
 
 services:
   binwave-main:
-    image: ghcr.io/thealexjo/binwave:0.1   # 0.1 follows the patch releases of 0.1
+    image: ghcr.io/thealexjo/binwave:0.2   # 0.2 follows the patch releases of 0.2
     restart: unless-stopped
     # Graceful shutdown flushes buffers and commits the checkpoint.
     stop_grace_period: 120s

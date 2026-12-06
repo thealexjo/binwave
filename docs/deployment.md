@@ -55,7 +55,7 @@ GRANT CREATE TABLE, INSERT, SELECT, ALTER TABLE, DROP TABLE, TRUNCATE ON replica
 
 The target databases are `Atomic`, the default engine of `CREATE DATABASE`: a resync and a rebuild under a new sort key tell tables apart by their UUID, which other engines do not give. In another engine ClickHouse refuses the shadow table of a resync (binwave makes it with a UUID of its own), and the swap of a rebuild is refused: the table stays as it was, and the filled copy is left for you to drop.
 
-**Names that belong to binwave.** In a target database, the tables named `<table>__resync` (the copy a resync fills), `<table>__rebuild` (the copy a rebuild under a new sort key fills) and `binwave_drop_<uuid>` (a table binwave is dropping) are binwave's for as long as it runs, and while it recovers after a crash or a restart. Manual DDL and other automation must not create, rename or reuse tables under these names. binwave checks which table is under such a name when it takes it (by the marker in the table comment and by the table's UUID) and refuses one it did not make: replication stops, and `binwave replication status` names the table. But ClickHouse addresses a table by its name in every statement, so a table put under such a name after that check gets what binwave writes there, for as many transactions as come before the next check, or is dropped in the place of binwave's own. The plan that `ddl.dry_run` logs for a rebuild uses the same names: it is binwave's work done by hand, to be followed as it is, step by step, with the checks it lists.
+**Names that belong to binwave.** In a target database, the tables named `<table>__resync` (the copy a resync fills), `<table>__rebuild` (the copy a rebuild under a new sort key fills) and `binwave_drop_<uuid>` (a table binwave is dropping) are binwave's for as long as it runs, and while it recovers after a crash or a restart. Manual DDL and other automation must not create, rename or reuse tables under these names. binwave checks which table is under such a name when it takes it (by the marker in the table comment and by the table's UUID) and refuses one it did not make: replication stops, and `binwave replica status` names the table. But ClickHouse addresses a table by its name in every statement, so a table put under such a name after that check gets what binwave writes there, for as many transactions as come before the next check, or is dropped in the place of binwave's own. The plan that `ddl.dry_run` logs for a rebuild uses the same names: it is binwave's work done by hand, to be followed as it is, step by step, with the checks it lists.
 
 A user that reads the replicated tables gets `final = 1`, so that every query sees the last version of each row and no deleted rows (see [Reading the data](../README.md#reading-the-data)):
 
@@ -71,7 +71,7 @@ GRANT SELECT ON replica.* TO reader;
 Every release has static binaries for Linux (`amd64`, `arm64`) with the unit files and the config example, and an image `ghcr.io/thealexjo/binwave` for both architectures:
 
 ```bash
-VERSION=0.1.1
+VERSION=0.2.0
 ARCH=amd64     # uname -m on the host: x86_64 → amd64, aarch64 → arm64
 curl -fsSLO https://github.com/thealexjo/binwave/releases/download/v$VERSION/binwave_${VERSION}_linux_$ARCH.tar.gz
 curl -fsSLO https://github.com/thealexjo/binwave/releases/download/v$VERSION/checksums.txt
@@ -152,10 +152,10 @@ replication:
   snapshot:
     parallelism: 2               # do not load the replica more than needed
     max_rows_per_second: 0       # or limit it if the replica is already under load; changes on the fly:
-                                  # binwave replication snapshot-rate N|unlimited
+                                  # binwave snapshot rate N|unlimited
     chunk_size: 1000             # rows per chunk; with adaptive_chunks: false this is the size of every chunk,
                                   # otherwise only the initial one. Changes on the fly:
-                                  # binwave replication chunk-size N|adaptive
+                                  # binwave snapshot chunk-size N|adaptive
 
 tables:
   include: ["<db>.*"]
@@ -210,10 +210,10 @@ Do not start it right away — check first (step 7).
 ### Option B: Docker
 
 ```bash
-docker pull ghcr.io/thealexjo/binwave:0.1   # or build it from the source: make docker-build IMAGE=binwave:local
+docker pull ghcr.io/thealexjo/binwave:0.2   # or build it from the source: make docker-build IMAGE=binwave:local
 ```
 
-The config is mounted as a file at `/etc/binwave/config.yaml`; secrets come through environment variables, which the config substitutes itself as `${ENV}`. A compose example is `deploy/docker/compose.example.yaml`. The image is distroless, non-root, without a shell — CLI commands (`replication status` and the like) run through `docker exec` with the same binary inside the container.
+The config is mounted as a file at `/etc/binwave/config.yaml`; secrets come through environment variables, which the config substitutes itself as `${ENV}`. A compose example is `deploy/docker/compose.example.yaml`. The image is distroless, non-root, without a shell — CLI commands (`replica status` and the like) run through `docker exec` with the same binary inside the container.
 
 The state directory `/var/lib/binwave` must be writable by the user of the image (UID `65532`): a named volume gets the owner from the image, a directory mounted from the host needs `chown 65532:65532`.
 
@@ -243,14 +243,14 @@ systemctl enable --now binwave
 journalctl -u binwave -f
 ```
 
-These commands talk to the running service over its control socket, `/run/binwave/binwave.sock` (the unit's `RuntimeDirectory=`, private to the `binwave` user). From the config they read only `control.socket`, so they need none of the secrets of `config.env`: run them as the service's user or as root, `sudo -u binwave binwave replication status`. With the template `binwave@<instance>`, each instance's config sets its own socket, `control: {socket: /run/binwave/<instance>/binwave.sock}`, and the commands take that config: `sudo -u binwave binwave replication status --config /etc/binwave/<instance>.yaml`. In Docker they run with `docker exec`, on the same default socket.
+These commands talk to the running service over its control socket, `/run/binwave/binwave.sock` (the unit's `RuntimeDirectory=`, private to the `binwave` user). From the config they read only `control.socket`, so they need none of the secrets of `config.env`: run them as the service's user or as root, `sudo -u binwave binwave replica status`. With the template `binwave@<instance>`, each instance's config sets its own socket, `control: {socket: /run/binwave/<instance>/binwave.sock}`, and the commands take that config: `sudo -u binwave binwave replica status --config /etc/binwave/<instance>.yaml`. In Docker they run with `docker exec`, on the same default socket.
 
-- `binwave replication status` — the state (`ready`/`paused`/`failed`), GTID position, lag, the number of tables and of quarantined ones;
-- `binwave tables list` — what went to quarantine and why; `release --accept-data-gap <db.table>` returns it as it is (a table without a key or with a cascading foreign key is checked again before its next row and goes back to quarantine while the cause is there), `resync <db.table>` reads the table again (the service must be running);
+- `binwave replica status` — the state (`ready`/`paused`/`failed`), GTID position, lag, the number of tables and of quarantined ones;
+- `binwave replica issues` — what needs a person: a failure of replication, what went to quarantine and why, and what to do about each; `binwave snapshot resync <db.table>` reads a table again with its history and takes it out of quarantine (the service must be running);
 - `curl 127.0.0.1:9187/status` — the same in JSON; row values never appear there (only on the control socket);
 - `curl 127.0.0.1:9187/metrics` — Prometheus; the key metrics at start: `binwave_lag_seconds`, `binwave_degraded`, `binwave_quarantined_tables`, `binwave_replication_failed`, `binwave_autoresync_total`/`binwave_autoresync_failed_total`; collection and the dashboard are below.
 
-Readiness (`READY=1`, `binwave_ready=1`) means that both databases accepted the connection, the requirements and privileges are checked, and the source accepted the binlog stream — it does not yet mean that all tables are validated: that check runs right after and may put some table into quarantine or (with `on_replication_error: stop`) stop the service with code 78 — watch the first minutes of the log and `tables list`.
+Readiness (`READY=1`, `binwave_ready=1`) means that both databases accepted the connection, the requirements and privileges are checked, and the source accepted the binlog stream — it does not yet mean that all tables are validated: that check runs right after and may put some table into quarantine or (with `on_replication_error: stop`) stop the service with code 78 — watch the first minutes of the log and `binwave replica issues`.
 
 ### Metrics and dashboard
 
@@ -284,10 +284,10 @@ During the initial load a large lag is normal: the stream waits behind the snaps
 
 ## 9. If something went wrong
 
-- **A table in quarantine** is not an outage: the others keep replicating. `tables list` shows the reason and `recoverable: true/false`; with `autoresync: true`, recoverable reasons (a generated column, a default expression, a type that MySQL recalculates) resolve themselves — this is also visible in the metrics (`binwave_autoresync_total`) and in the log with details, even if nobody did any operations by hand.
-- **`failed`** (`binwave_replication_failed=1`, `/readyz` → 503) — a state that does not happen when the source and ClickHouse agree; the service is alive, `replication status` shows the failed transaction and the reason, `replication resume` retries or skips (`--skip-transactions`/`--gtid-next`).
+- **A table in quarantine** is not an outage: the others keep replicating. `binwave replica issues` shows the reason and what to do about it; with `autoresync: true`, recoverable reasons (a generated column, a default expression, a type that MySQL recalculates) resolve themselves — this is also visible in the metrics (`binwave_autoresync_total`) and in the log with details, even if nobody did any operations by hand.
+- **`failed`** (`binwave_replication_failed=1`, `/readyz` → 503) — a state that does not happen when the source and ClickHouse agree; the service is alive, `replica status` shows the failed transaction and the reason, `replica start` retries or skips (`--skip-transactions`/`--gtid-next`).
 - **Exit code 78** — configuration or source requirements; systemd does not restart (`RestartPreventExitStatus=78`), the message in the log names the reason.
-- To stop the service without losing the position — `binwave replication pause`; to come back to it later — `resume` from the same place (the source must still keep the required binlogs; watch `binwave_paused`/`paused_since` if the pause turns out to be long).
+- To stop the service without losing the position — `binwave replica stop`; to come back to it later — `binwave replica start` from the same place (the source must still keep the required binlogs; watch `binwave_paused`/`paused_since` if the pause turns out to be long).
 
 ## 10. Next
 
