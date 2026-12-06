@@ -14,6 +14,7 @@ import (
 // changes are written, binwave is killed with SIGKILL again and again, at moments nobody chose,
 // and restarted each time. When the writing stops, ClickHouse must hold exactly what MySQL holds.
 func TestKillNineUnderLoadConverges(t *testing.T) {
+	t.Parallel()
 	for _, store := range []string{"clickhouse", "file"} {
 		t.Run(store, func(t *testing.T) {
 			t.Parallel()

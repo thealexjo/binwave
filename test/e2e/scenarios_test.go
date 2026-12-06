@@ -210,6 +210,7 @@ func (s *stack) chExec(q string) {
 // TestExitCodes pins the contract with the supervisor: 78 for what a restart cannot fix, 1 for
 // runtime failures, 2 for a bad command line. More exit codes are pinned in hardening_test.go.
 func TestExitCodes(t *testing.T) {
+	t.Parallel()
 	t.Run("invalid configuration is 78", func(t *testing.T) {
 		t.Parallel()
 		path := filepath.Join(t.TempDir(), "bad.yaml")

@@ -180,6 +180,7 @@ func writeFor(st *stack, seed int64, d time.Duration) {
 // (clean shutdown, start) while changes are written. binwave may exit and be restarted by its
 // supervisor, but nobody else is supposed to do anything: the data converges and the status is clean.
 func TestASourceRestartIsRecoveredFromWithoutAnOperator(t *testing.T) {
+	t.Parallel()
 	st := newStack(t)
 	st.mustExec(accountDDL)
 	sup := supervise(t, st.writeConfig(settings{}))
@@ -198,6 +199,7 @@ func TestASourceRestartIsRecoveredFromWithoutAnOperator(t *testing.T) {
 // TestALongSourceOutageIsRecoveredFromWithoutAnOperator: the source refuses connections for longer
 // than the reconnects inside the binlog client last (a host reboot, a long maintenance).
 func TestALongSourceOutageIsRecoveredFromWithoutAnOperator(t *testing.T) {
+	t.Parallel()
 	st := newStack(t)
 	st.mustExec(accountDDL)
 	sup := supervise(t, st.writeConfig(settings{}))
@@ -218,6 +220,7 @@ func TestALongSourceOutageIsRecoveredFromWithoutAnOperator(t *testing.T) {
 // TestASourceRestartDuringTheInitialLoad: the load reads chunks over ordinary connections besides the
 // binlog stream, and both are cut by the restart.
 func TestASourceRestartDuringTheInitialLoad(t *testing.T) {
+	t.Parallel()
 	st := newStack(t)
 	st.mustExec(accountDDL)
 	bulkAccounts(t, st, 200000)
@@ -250,6 +253,7 @@ func TestASourceRestartDuringTheInitialLoad(t *testing.T) {
 
 // TestASourceRestartDuringAResync: the same for a resync an operator asked for.
 func TestASourceRestartDuringAResync(t *testing.T) {
+	t.Parallel()
 	st := newStack(t)
 	st.mustExec(accountDDL)
 	// A resync an operator asks for is not rate limited; small chunks of a fixed size make it last
@@ -287,6 +291,7 @@ func TestASourceRestartDuringAResync(t *testing.T) {
 
 // TestAClickHouseRestartDuringAResync: the target side of the same.
 func TestAClickHouseRestartDuringAResync(t *testing.T) {
+	t.Parallel()
 	st := newStack(t)
 	st.mustExec(accountDDL)
 	// A resync an operator asks for is not rate limited; small chunks of a fixed size make it last
@@ -325,6 +330,7 @@ func TestAClickHouseRestartDuringAResync(t *testing.T) {
 // TestBinwaveStartedWhileClickHouseIsDown: a host reboot brings binwave up before ClickHouse. The
 // start is retried within retry.startup_budget, and once it succeeds nothing is left reported as failing.
 func TestBinwaveStartedWhileClickHouseIsDown(t *testing.T) {
+	t.Parallel()
 	st := newStack(t)
 	st.mustExec(accountDDL)
 	st.chProxy.Refuse()
@@ -340,6 +346,7 @@ func TestBinwaveStartedWhileClickHouseIsDown(t *testing.T) {
 
 // TestBinwaveStartedWhileMySQLIsDown: the same with the source.
 func TestBinwaveStartedWhileMySQLIsDown(t *testing.T) {
+	t.Parallel()
 	st := newStack(t)
 	st.mustExec(accountDDL)
 	st.myProxy.Refuse()

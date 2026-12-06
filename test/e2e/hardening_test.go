@@ -17,6 +17,7 @@ func (p *proc) waitStarted() { p.t.Helper(); p.waitLog("msg=ready", 90*time.Seco
 // after a reboot of the whole host. It must keep trying, say why, and start replicating when the
 // database returns, without an operator.
 func TestStartWaitsForADatabaseThatIsDown(t *testing.T) {
+	t.Parallel()
 	for _, down := range []string{"ClickHouse", "MySQL"} {
 		t.Run(down+" is down", func(t *testing.T) {
 			t.Parallel()
@@ -68,6 +69,7 @@ func TestStartGivesUpAfterTheStartupBudget(t *testing.T) {
 }
 
 func TestPermanentStartFailuresAreExitCode78WithoutRetries(t *testing.T) {
+	t.Parallel()
 	t.Run("wrong MySQL password", func(t *testing.T) {
 		t.Parallel()
 		s := newStack(t)
@@ -127,6 +129,7 @@ func TestTableWithoutAKeyStopsTheServiceAfterStartWithAFullListWithThePolicyStop
 }
 
 func TestCheckConnectReport(t *testing.T) {
+	t.Parallel()
 	check := func(t *testing.T, cfg string) (string, int) {
 		t.Helper()
 		cmd := exec.Command(binaryPath, "check", "--connect", "--config", cfg)

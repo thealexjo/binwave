@@ -73,6 +73,7 @@ func realGhost(t *testing.T, extra ...string) migrationTool {
 
 // TestRealToolsUnderLoad is TestOnlineSchemaChangeUnderLoad with the real tools.
 func TestRealToolsUnderLoad(t *testing.T) {
+	t.Parallel()
 	requireRealTools(t)
 	t.Parallel()
 	t.Run("pt-online-schema-change", func(t *testing.T) { t.Parallel(); migrateUnderLoad(t, realPtOSC(), false) })
@@ -82,6 +83,7 @@ func TestRealToolsUnderLoad(t *testing.T) {
 
 // TestRealToolsUnderLoadAndKillNine is TestOnlineSchemaChangeUnderLoadAndKillNine with the real tools.
 func TestRealToolsUnderLoadAndKillNine(t *testing.T) {
+	t.Parallel()
 	requireRealTools(t)
 	t.Parallel()
 	t.Run("pt-online-schema-change", func(t *testing.T) { t.Parallel(); migrateUnderLoad(t, realPtOSC(), true) })

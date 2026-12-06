@@ -149,6 +149,7 @@ func TestLagRetriesAndHealthDuringAClickHouseHang(t *testing.T) {
 // after that the stream has to go on by itself: the position must move again, the rows must arrive,
 // and nothing may be left waiting for a human.
 func TestReplicationSurvivesAClickHouseRestart(t *testing.T) {
+	t.Parallel()
 	s := newStack(t)
 	s.mustExec(accountDDL)
 	p := startBinwave(t, s.writeConfig(settings{}))
@@ -208,6 +209,7 @@ func TestReplicationSurvivesAClickHouseRestart(t *testing.T) {
 // is not seconds but minutes, and while it is down every connection is refused. The retries have to
 // outlast that and pick up by themselves — the operator is not supposed to do anything.
 func TestReplicationSurvivesALongClickHouseOutage(t *testing.T) {
+	t.Parallel()
 	s := newStack(t)
 	s.mustExec(accountDDL)
 	p := startBinwave(t, s.writeConfig(settings{}))

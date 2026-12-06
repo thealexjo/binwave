@@ -123,16 +123,20 @@ func releaseMySQL(s *mysqlServer) {
 	pools.Unlock()
 }
 
-// startMySQLServer starts a server that answers, in a new container each time one does not.
+// startMySQLServer starts a server that answers, in a new container each time one does not get
+// ready or does not answer.
 func startMySQLServer(extra []string) (*mysqlServer, error) {
 	var errs []error
 	for range newServerTries {
 		s, err := startMySQLContainer(extra)
+		if errors.Is(err, errNotReady) {
+			errs = append(errs, err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		probe := []string{"mysqladmin", "--protocol=TCP", "-h127.0.0.1", "-P3306", "-uroot", "--connect-timeout=5", "ping"}
-		if err := answeredNew(s.root, "MySQL", fmt.Sprintf("%s:%d", s.host, s.port), s.ctr, probe, "MYSQL_PWD="+password); err != nil {
+		if err := answeredNew(s.root, "MySQL", fmt.Sprintf("%s:%d", s.host, s.port), s.ctr, mysqlProbe, mysqlProbeEnv...); err != nil {
 			s.close()
 			errs = append(errs, err)
 			continue
@@ -144,7 +148,7 @@ func startMySQLServer(extra []string) (*mysqlServer, error) {
 		}
 		return s, nil
 	}
-	return nil, fmt.Errorf("%d new servers did not answer: %w", newServerTries, errors.Join(errs...))
+	return nil, fmt.Errorf("%d new servers did not get ready or answer: %w", newServerTries, errors.Join(errs...))
 }
 
 func startMySQLContainer(extra []string) (*mysqlServer, error) {
@@ -168,6 +172,9 @@ func startMySQLContainer(extra []string) (*mysqlServer, error) {
 		testcontainers.WithWaitStrategy(wait.ForLog("port: 3306  ")),
 	)
 	if err != nil {
+		if ctr != nil && ctr.Container != nil {
+			err = notReady("MySQL", err, ctr, mysqlProbe, mysqlProbeEnv...)
+		}
 		terminateFast(ctr)
 		return nil, fmt.Errorf("start container: %w", err)
 	}
@@ -208,12 +215,31 @@ func (s *mysqlServer) readdress(ctx context.Context) error {
 // newServerTries is how many containers a new server is started in before the start fails, and
 // answerWithin how long each has to answer. A server that is up answers within seconds of its
 // readiness, but more than once a new container did not answer on its host port for minutes (MySQL
-// dropped every connection in the handshake) or answered with something else (HTTP on the native
-// port of ClickHouse). Another container gets another host port.
+// dropped every connection in the handshake), answered with something else (HTTP on the native port
+// of ClickHouse), or did not get ready (ClickHouse, whose readiness is asked through the host port).
+// Another container gets another host port.
 const (
 	newServerTries = 3
 	answerWithin   = 30 * time.Second
 )
+
+// errNotReady marks a new container that did not get ready: another is started in its place.
+var errNotReady = errors.New("the new container did not get ready")
+
+// The probes ask a server inside its container, past the host port.
+var (
+	mysqlProbe      = []string{"mysqladmin", "--protocol=TCP", "-h127.0.0.1", "-P3306", "-uroot", "--connect-timeout=5", "ping"}
+	mysqlProbeEnv   = []string{"MYSQL_PWD=" + password}
+	clickhouseProbe = []string{"clickhouse-client", "--user", user, "--password", password, "--query", "SELECT 1"}
+)
+
+// notReady says on stderr what a new container that did not get ready answers inside (probe), and
+// marks err with errNotReady.
+func notReady(kind string, err error, ctr testcontainers.Container, probe []string, env ...string) error {
+	fmt.Fprintf(os.Stderr, "testenv: a new %s container did not get ready: %v; inside it %s; starting another\n",
+		kind, err, inside(ctr, probe, env...))
+	return fmt.Errorf("%w: %w", errNotReady, err)
+}
 
 // answeredNew waits for a new server to answer at addr. If it does not, it says on stderr what the
 // server answers inside its container (probe), which tells a server that is down from a host port
@@ -423,16 +449,20 @@ func releaseClickHouse(s *clickhouseServer) {
 	pools.Unlock()
 }
 
-// startClickHouseServer starts a server that answers, in a new container each time one does not.
+// startClickHouseServer starts a server that answers, in a new container each time one does not
+// get ready or does not answer.
 func startClickHouseServer() (*clickhouseServer, error) {
 	var errs []error
 	for range newServerTries {
 		s, err := startClickHouseContainer()
+		if errors.Is(err, errNotReady) {
+			errs = append(errs, err)
+			continue
+		}
 		if err != nil {
 			return nil, err
 		}
-		probe := []string{"clickhouse-client", "--user", user, "--password", password, "--query", "SELECT 1"}
-		if err := answeredNew(s.db, "ClickHouse", s.addr, s.ctr, probe); err != nil {
+		if err := answeredNew(s.db, "ClickHouse", s.addr, s.ctr, clickhouseProbe); err != nil {
 			s.close()
 			errs = append(errs, err)
 			continue
@@ -443,7 +473,7 @@ func startClickHouseServer() (*clickhouseServer, error) {
 		}
 		return s, nil
 	}
-	return nil, fmt.Errorf("%d new servers did not answer: %w", newServerTries, errors.Join(errs...))
+	return nil, fmt.Errorf("%d new servers did not get ready or answer: %w", newServerTries, errors.Join(errs...))
 }
 
 func startClickHouseContainer() (*clickhouseServer, error) {
@@ -459,6 +489,9 @@ func startClickHouseContainer() (*clickhouseServer, error) {
 		testcontainers.WithEnv(map[string]string{"CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT": "1"}),
 	)
 	if err != nil {
+		if ctr != nil && ctr.Container != nil {
+			err = notReady("ClickHouse", err, ctr, clickhouseProbe)
+		}
 		terminateFast(ctr)
 		return nil, fmt.Errorf("start container: %w", err)
 	}

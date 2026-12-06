@@ -107,6 +107,7 @@ func (s *stack) loadInProgress() bool {
 // not leave replication standing still afterwards: the load finishes and the position moves again,
 // with nobody doing anything about it.
 func TestAClickHouseRestartDuringTheInitialLoad(t *testing.T) {
+	t.Parallel()
 	s := newStack(t)
 	s.mustExec(accountDDL)
 	// Several tables, so that the load has a queue and slots turn over while the server goes away.
